@@ -260,6 +260,9 @@ export function manager({ job, busy, download, whole, files: names }) {
     const b = busy() || working
     for (const id of ['manreadfm1', 'manreademu', 'manbackup']) $(id).disabled = b
     for (const id of ['manwritefm1', 'manwriteemu']) $(id).disabled = b || L.size(lib) > max || !(from || changed())
+    $('manwrite').hidden = !(from || changed())
+    $('manwhat').textContent = changed() ? 'Only on this page so far. To play it:' : 'To put this on another one:'
+    for (const id of ['manwritefm1', 'manwriteemu']) $(id).classList.toggle('primary', changed())
     $('manbank').disabled = $('manall').disabled = b || !(lib.insts.length + lib.voices.length + cart.length)
     $('manadd').disabled = b || !chosen().length
     $('mancartfile').disabled = b
@@ -453,6 +456,10 @@ export function manager({ job, busy, download, whole, files: names }) {
         if (capacity < 1024) throw new Error('there is no room left: remove something first')
         const m = await make(added, rest, { capacity, rate: Number($('manrate').value), stereo: $('manstereo').checked, onProgress: progress('Converting') })
         const got = L.open(m.bank)
+        // (an .sfz alone, without its samples, has nothing to play)
+        const silent = got.insts.filter((i) => !i.regions.length)
+        for (const i of silent) log.unshift(`${i.name}: not added, none of its samples are here. Choose its folder, or a .zip with the .sfz and the samples.`)
+        got.insts = got.insts.filter((i) => i.regions.length)
         more.insts.push(...got.insts)
         more.voices.push(...got.voices)
         log.push(...m.log)
@@ -470,10 +477,12 @@ export function manager({ job, busy, download, whole, files: names }) {
       const lost = addVoices(voices)
       if (lost) log.push(`${lost} DX7 voices left out: there is room for ${L.VOICES_MAX}`)
       $('manlogbox').hidden = !log.length
+      $('manlogbox').open = log.some((l) => /^missing: |not added|not a bank|can't read/.test(l))
       $('manlog').textContent = log.join('\n')
       clearAdded()
       render()
-      status(`Added ${count(more.insts.length, 'instrument')} and ${count(voices.length - lost, 'DX7 voice')}.${how} Write it when you are done.`, 100)
+      if (!more.insts.length && !voices.length) return status(`Nothing was added. ${log[0] || ''}`)
+      status(`Added ${count(more.insts.length, 'instrument')} and ${count(voices.length - lost, 'DX7 voice')}.${how}`, 100)
     })
   )
 
