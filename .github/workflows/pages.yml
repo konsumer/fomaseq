@@ -28,7 +28,7 @@ jobs:
           files: build/*.fwsc
   deploy:
     needs: build
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/main' # (Pages takes it from no other: a tag only makes a release)
     runs-on: ubuntu-latest
     environment:
       name: github-pages
