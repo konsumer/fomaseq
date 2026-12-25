@@ -69,16 +69,21 @@
           <p>
             <button id="manreadfm1" class="primary">Read the FM-1</button>
             <button id="manreademu">Read the emulator</button>
-            <button id="manwritefm1">Write to the FM-1</button>
-            <button id="manwriteemu">Write to the emulator</button>
           </p>
           <p id="manfrom" class="dim"></p>
           <meter id="manroom" min="0" aria-label="Room used"></meter>
           <p id="manused" class="small"></p>
         </div>
-        <div class="progress" id="manprogress" hidden>
-          <progress id="manbar" max="100" value="0"></progress>
-          <p id="manstatus" role="status"></p>
+        <div id="mansticky">
+          <div id="manwrite" hidden>
+            <span id="manwhat"></span>
+            <button id="manwritefm1">Write to the FM-1</button>
+            <button id="manwriteemu">Write to the emulator</button>
+          </div>
+          <div class="progress" id="manprogress" hidden>
+            <progress id="manbar" max="100" value="0"></progress>
+            <p id="manstatus" role="status"></p>
+          </div>
         </div>
         <div class="card">
           <h2>Add</h2>

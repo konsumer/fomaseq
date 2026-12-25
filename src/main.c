@@ -795,8 +795,7 @@ static void draw_sound(void) {
     text(8, 100, "NO MEMORY LEFT FOR IT", RGB(255, 80, 80), FONT_SMALL);
   }
   if (m == M_SAMPLER && !bank_insts()) {
-    text(8, 100, "LOAD SAMPLES FROM THE", th->dim, FONT_SMALL);
-    text(8, 116, "PAGE OR FM1BUDDY", th->dim, FONT_SMALL);
+    text(8, 100, "LOAD SOME FROM THE PAGE", th->dim, FONT_SMALL);
   }
   if (m == M_DX7) { /* the six operators: carriers bright, levels as bars */
     int carriers = dx7_carriers(d->data[134]);

@@ -485,7 +485,17 @@ pre {
   }
 }
 /* (what a button far down the page did is said where it can be seen) */
-#manprogress {
+#manwrite {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+}
+#manwrite[hidden] {
+  display: none;
+}
+#mansticky {
   position: sticky;
   top: 0;
   z-index: 3;
