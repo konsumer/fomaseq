@@ -93,6 +93,39 @@ const small = L.build(some)
 check(small.length < first.bank.length && describe(small).insts[0].name === 'KIT 2' && describe(small).samples === 3, 'one instrument alone: its samples only')
 check(L.cleanName('a very long name indeed') === 'A VERY LONG' && L.cleanName('--') === 'SOUND' && L.cleanName('Abcdefghijkl', ['ABCDEFGHIJK']) === 'ABCDEFGHI 2', 'names')
 
+// a kit cut out of one long file: each slice is kept alone, from its own start
+const slices = 16
+const long = Int16Array.from({ length: slices * 40000 }, (_, i) => (i % 40000 < 9000 ? 12000 * Math.sin((2 * Math.PI * (200 + 100 * Math.floor(i / 40000)) * i) / 44100) : 0))
+const sliced = await bankOf([
+  ['cut/cut.sfz', Array.from({ length: slices }, (_, i) => `<region> sample=long.wav key=${60 + i} offset=${i * 40000} end=${i * 40000 + 39999} loop_mode=one_shot\n`).join('')],
+  ['cut/long.wav', wavFile(long, 44100)]
+])
+const cutLib = L.open(sliced.bank)
+const cutRegions = cutLib.insts[0].regions
+check(sliced.rate > 22050 && sliced.cuts === 0 && cutRegions.length === slices, `slices: ${sliced.rate} Hz, ${sliced.cuts} cut short`)
+cutRegions.forEach((r, i) => {
+  const x = L.pcm(r.sample)
+  const n = Math.round(((9000 / 44100) * r.sample.rate) / 256)
+  let turns = 0
+  for (let k = 1; k < n; k++) if (x[k - 1] < 0 && x[k] >= 0) turns++
+  const hz = turns / (9000 / 44100)
+  check(Math.abs(hz - (200 + 100 * i)) < 12 && !r.ops.some((o) => o[0] === 19 && o[2]), `slice ${i + 1} is ${hz.toFixed(0)} Hz, from its start`)
+})
+// two regions of one sample: from the first of their offsets, the other further in; a loop stays where it was
+const two = L.open(
+  (
+    await bankOf([
+      ['two/two.sfz', '<region> sample=t.wav key=60 offset=4000\n<region> sample=t.wav key=61 offset=5000\n<region> sample=l.wav key=62 offset=3000\n<region> sample=t.wav key=63 offset=4000 offset_oncc1=-100 end=8000\n'],
+      ['two/t.wav', tone(440, 9000)],
+      ['two/l.wav', tone(440, 9000, 22050, { root: 69, loop0: 2000, loop1: 8000 })]
+    ])
+  ).bank
+).insts[0].regions
+const offs = two.map((r) => (r.ops.find((o) => o[0] === 19 && o[1] === 255) || [0, 0, 0])[2])
+check(two[0].sample === two[1].sample && two[0].sample.len === 5000 && offs.join() === '0,250,250,1000', `offsets into one sample: ${two[0].sample.len}, ${offs}`)
+check(two[2].sample.len === 6000 && two[2].sample.loop0 === 0 && two[2].sample.loop1 === 6000, `a loop before the offset: ${two[2].sample.len}, ${two[2].sample.loop0}`)
+check(two[3].sample.len === 8001, 'what a controller takes back is kept')
+
 // fomajam's kits
 const kits = new Uint8Array(8 + 12 + 40 + 100)
 kits.set(Buffer.from('FJB1'))
