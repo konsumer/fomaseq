@@ -9,7 +9,9 @@
 //   the samples: IMA ADPCM, 4 bits each, the first in the low nibble
 
 const MAX_KITS = 4
+export const FIRST_KEY = 41 // one sample a key: from the FM-1's first (an octave down)
 export const VOICES = ['BD', 'BD2', 'SD', 'SD2', 'RS', 'CP', 'LT', 'MT', 'HT', 'CH', 'OH', 'CY', 'RD', 'CB', 'CB2', 'TB', 'LC', 'MC', 'HC', 'TI', 'MA', 'CL']
+export const GM = [36, 35, 38, 40, 37, 39, 41, 45, 48, 42, 46, 49, 51, 56, 68, 54, 64, 61, 60, 65, 69, 75] // their General MIDI notes
 
 // prettier-ignore
 const STEP = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
@@ -41,9 +43,8 @@ export function describe(b) {
 }
 
 // a sample's ADPCM back to 16-bit (as the firmware plays it)
-function decode(data, len, idx) {
+export function decode(data, len, idx, pred = 0) {
   const out = new Int16Array(len)
-  let pred = 0
   for (let n = 0; n < len; n++) {
     const code = (data[n >> 1] >> ((n & 1) << 2)) & 15
     const step = STEP[idx]
@@ -58,12 +59,13 @@ function decode(data, len, idx) {
   return out
 }
 
-// 16-bit mono samples at rate as a .wav
-export function wavFile(x, rate) {
-  const b = new Uint8Array(44 + x.length * 2)
+// 16-bit mono samples at rate as a .wav; with a root key, its smpl chunk too (and the loop, from loop0 to before loop1)
+export function wavFile(x, rate, { root = -1, loop0 = 0, loop1 = 0 } = {}) {
+  const smpl = root < 0 ? 0 : loop1 ? 60 : 36
+  const b = new Uint8Array(44 + x.length * 2 + (smpl && 8 + smpl))
   const d = new DataView(b.buffer)
   b.set(text4('RIFF'), 0)
-  d.setUint32(4, 36 + x.length * 2, true)
+  d.setUint32(4, b.length - 8, true)
   b.set(text4('WAVE'), 8)
   b.set(text4('fmt '), 12)
   d.setUint32(16, 16, true)
@@ -76,6 +78,18 @@ export function wavFile(x, rate) {
   b.set(text4('data'), 36)
   d.setUint32(40, x.length * 2, true)
   x.forEach((v, i) => d.setInt16(44 + 2 * i, v, true))
+  if (smpl) {
+    const at = 44 + x.length * 2
+    b.set(text4('smpl'), at)
+    d.setUint32(at + 4, smpl, true)
+    d.setUint32(at + 16, Math.round(1e9 / rate), true)
+    d.setUint32(at + 20, root, true)
+    if (loop1) {
+      d.setUint32(at + 36, 1, true)
+      d.setUint32(at + 52, loop0, true)
+      d.setUint32(at + 56, loop1 - 1, true)
+    }
+  }
   return b
 }
 const text4 = (s) => [...s].map((c) => c.charCodeAt(0))

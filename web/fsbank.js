@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // What the FM-1's store takes, made from files: SFZ instruments with their samples, folders of samples, DX7 .syx banks.
 // The work is done by bank/fsbank.c (fsbank.wasm); here files are found, read and decoded.
-import { describe as describeKits, VOICES } from './fm1bank.js'
+import { describe as describeKits, VOICES, GM, FIRST_KEY } from './fm1bank.js'
 
 export const STORE_MAX = 264 * 1024 // (an SMK-37 says less: fm1share.js info().max)
 const AUDIO = /\.(wav|flac|ogg|oga|mp3|m4a|opus)$/i
-const GM = [36, 35, 38, 40, 37, 39, 41, 45, 48, 42, 46, 49, 51, 56, 68, 54, 64, 61, 60, 65, 69, 75] // of VOICES
-const FIRST_KEY = 41 // one sample a key: from the FM-1's first (an octave down)
 
 const baseName = (p) => p.replace(/^.*\//, '')
 const dirName = (p) => p.slice(0, p.length - baseName(p).length)
@@ -216,7 +214,9 @@ export async function make(files, chosen, { capacity = STORE_MAX, rate = 32000, 
       if (!ex.syx(b.length)) notes.push(`${c.name}: no DX7 voices in it`)
       continue
     }
-    const made = c.kind === 'sfz' ? { kit: 0, text: await text(c.path, c.path) } : folderSfz([...files.keys()].filter((p) => dirName(p) === c.path).map(baseName))
+    const sfz = c.kind === 'sfz' ? await text(c.path, c.path) : ''
+    // (fslib.js says in a comment that what it wrote is a kit)
+    const made = c.kind === 'sfz' ? { kit: /^\/\/ fomaseq: kit$/m.test(sfz) ? 1 : 0, text: sfz } : folderSfz([...files.keys()].filter((p) => dirName(p) === c.path).map(baseName))
     const [n, d, t] = [c.name, dirName(c.path), made.text].map((s) => enc.encode(s))
     const all = new Uint8Array(n.length + d.length + t.length + 3)
     all.set(n)

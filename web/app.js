@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The page: the emulator (firmware.wasm in worklet.js), the library (fsbank.js), songs (fm1share.js), the installer and the rescue (fm1ota.js).
+// The page: the emulator (firmware.wasm in worklet.js), the manager (manager.js), songs (fm1share.js), the installer and the rescue (fm1ota.js).
 import { productOf, logicalImage } from './fm1pkg.js'
 import { Updater } from './fm1ota.js'
 import { info as shareInfo, readBlock, writeBlock, SONG, SAMPLES } from './fm1share.js'
-import { find, make, describe, unzip, STORE_MAX } from './fsbank.js'
+import { find, make, describe, STORE_MAX } from './fsbank.js'
 import { songMidi, midiSong } from './fm1song.js'
+import { manager } from './manager.js'
 
 const $ = (id) => document.getElementById(id)
 const DEV = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
 
 // ---------------------------------------------------------------- tabs
 function showTab() {
-  const tab = (location.hash || '#emulator').slice(1)
+  const tab = (location.hash || '#emulator').slice(1).replace(/^library$/, 'manager') // (as it was called)
   for (const s of document.querySelectorAll('.tab')) s.hidden = s.id !== 'tab-' + tab
   for (const a of document.querySelectorAll('nav a')) a.classList.toggle('on', a.dataset.tab === tab)
 }
@@ -693,10 +694,10 @@ function songStatus(text, pct) {
 }
 function songSetBusy(b) {
   songBusy = b
-  for (const id of ['songcheck', 'songsave', 'songfolder', 'midisave', 'libmake', 'libemu', 'libfm1', 'libsave']) $(id).disabled = b
+  for (const id of ['songcheck', 'songsave', 'songfolder', 'midisave']) $(id).disabled = b
   $('songload').disabled = b || !songBytes
   $('midiload').disabled = b || !midiBytesIn
-  if (!b) libButtons()
+  man.buttons()
   for (const el of document.querySelectorAll('#setuplist button')) el.disabled = b
 }
 const bankText = (bank) => {
@@ -717,14 +718,14 @@ async function songLink(target = songTarget()) {
   return { link: dev.link, close: () => dev.link.close() }
 }
 
-async function songJob(fn, target) {
+async function songJob(fn, target, say = songStatus) {
   songSetBusy(true)
   let l = null
   try {
     l = await songLink(target)
     await fn(l.link)
   } catch (e) {
-    songStatus(SONG_TEXT[e.code] || TEXT[e.code] || `Error: ${e.message}`)
+    say(SONG_TEXT[e.code] || TEXT[e.code] || `Error: ${e.message}`)
   }
   if (l) l.close()
   songSetBusy(false)
@@ -918,136 +919,7 @@ $('midisave').addEventListener('click', () =>
   })
 )
 
-// ---------------------------------------------------------------- the library (fsbank.js)
-const libFiles = new Map() // path -> File
-const libOff = new Set() // what is not ticked
-let libBank = null
-function libStatus(text, pct) {
-  $('libprogress').hidden = false
-  $('libstatus').textContent = text
-  if (pct !== undefined) $('libbar').value = pct
-}
-const libChosen = () => find(libFiles).filter((f) => f.kind !== 'bank' && !libOff.has(f.path))
-function libButtons() {
-  $('libmake').disabled = songBusy || !libChosen().length
-  for (const id of ['libemu', 'libfm1', 'libsave']) $(id).disabled = songBusy || !libBank
-}
-function libTake(bank, text) {
-  libBank = bank
-  $('libinfo').textContent = bank ? `${Math.ceil(bank.length / 1024)} KiB: ${bankText(bank)}. ${text}` : ''
-  $('liblogbox').hidden = true
-  libButtons()
-}
-const LIB_KIND = { sfz: 'SFZ', folder: 'samples', syx: 'DX7', bank: 'bank' }
-function libList() {
-  const ul = $('liblist')
-  ul.textContent = ''
-  for (const f of find(libFiles)) {
-    const li = document.createElement('li')
-    const label = document.createElement('label')
-    const dim = document.createElement('span')
-    dim.className = 'dim'
-    dim.textContent = ` ${LIB_KIND[f.kind]} · ${f.path}`
-    if (f.kind === 'bank') {
-      const b = document.createElement('button')
-      b.textContent = 'Use it'
-      b.addEventListener('click', async () => {
-        const bytes = new Uint8Array(await libFiles.get(f.path).arrayBuffer())
-        if (describe(bytes)) libTake(bytes, `(${f.name})`)
-        else libStatus(`${f.name} is not a bank.`)
-      })
-      label.append(f.name, dim)
-      li.append(label, b)
-    } else {
-      const box = document.createElement('input')
-      box.type = 'checkbox'
-      box.checked = !libOff.has(f.path)
-      box.addEventListener('change', () => {
-        if (box.checked) libOff.delete(f.path)
-        else libOff.add(f.path)
-        libButtons()
-      })
-      label.append(box, ` ${f.name}`, dim)
-      li.append(label)
-    }
-    ul.append(li)
-  }
-  $('libclear').hidden = !libFiles.size
-  libButtons()
-}
-async function libAdd(list) {
-  for (const [path, file] of list) {
-    if (/\.zip$/i.test(path)) {
-      libStatus(`Opening ${path}`)
-      try {
-        for (const [p, f] of await unzip(file)) libFiles.set(`${path.replace(/\.zip$/i, '')}/${p}`, f)
-        $('libprogress').hidden = true
-      } catch (e) {
-        libStatus(`${path}: ${e.message}`)
-      }
-    } else libFiles.set(path, file)
-  }
-  libList()
-}
-for (const id of ['libfolder', 'libfiles']) {
-  $(id).addEventListener('change', async (e) => {
-    await libAdd([...e.target.files].map((f) => [f.webkitRelativePath || f.name, f]))
-    e.target.value = ''
-  })
-}
-// dropped folders come as entries: walked through
-async function entryFiles(entry, at = '') {
-  if (entry.isFile) return [[at + entry.name, await new Promise((ok, no) => entry.file(ok, no))]]
-  const reader = entry.createReader()
-  const out = []
-  for (;;) {
-    const some = await new Promise((ok, no) => reader.readEntries(ok, no))
-    if (!some.length) return out
-    for (const e of some) out.push(...(await entryFiles(e, `${at}${entry.name}/`)))
-  }
-}
-$('libdrop').addEventListener('dragover', (e) => {
-  e.preventDefault()
-  $('libdrop').classList.add('over')
-})
-$('libdrop').addEventListener('dragleave', () => $('libdrop').classList.remove('over'))
-$('libdrop').addEventListener('drop', async (e) => {
-  e.preventDefault()
-  $('libdrop').classList.remove('over')
-  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean)
-  for (const entry of entries) await libAdd(await entryFiles(entry))
-})
-$('libclear').addEventListener('click', () => {
-  libFiles.clear()
-  libOff.clear()
-  libList()
-})
-$('libmake').addEventListener('click', async () => {
-  songSetBusy(true)
-  try {
-    const m = await make(libFiles, libChosen(), { rate: Number($('librate').value), stereo: $('libstereo').checked, onProgress: (d, t) => libStatus('Making the bank', (100 * d) / t) })
-    libTake(m.bank, `At ${(m.rate / 1000).toFixed(1)} kHz${m.cuts ? `, ${m.cuts} samples made shorter` : ''}.`)
-    $('liblogbox').hidden = !m.log.length
-    $('liblog').textContent = m.log.join('\n')
-    libStatus('Made.', 100)
-  } catch (e) {
-    libStatus(`Error: ${e.message}`)
-  }
-  songSetBusy(false)
-})
-const libLoad = (target) => () =>
-  songJob(async (link) => {
-    const i = await shareInfo(link, SAMPLES)
-    if (!i) return libStatus(SONG_TEXT.none)
-    try {
-      await writeBlock(link, SAMPLES, libBank, (d, t) => libStatus('Loading the bank', (100 * d) / t))
-      libStatus('Loaded: choose SAMPLER (or DX7) on a track, and the sound with PROG.', 100)
-    } catch (e) {
-      libStatus(SONG_TEXT[e.code] || e.message)
-    }
-  }, target)
-$('libemu').addEventListener('click', libLoad('emu'))
-$('libfm1').addEventListener('click', libLoad('fm1'))
-$('libsave').addEventListener('click', () => download(kitsFile(), libBank))
+// ---------------------------------------------------------------- the manager (manager.js)
+const man = manager({ job: songJob, busy: () => songBusy, download, whole: songTarget, files: () => ({ app: app(), song: songFile(), bank: kitsFile() }) })
 
 songSetBusy(false)

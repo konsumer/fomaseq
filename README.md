@@ -47,14 +47,19 @@ shows what KNOB1-4 do. The keys play the track; on the mix page they mute and so
 
 ## Your own sounds
 
-The page's **Library** tab makes a bank of what you give it, and loads it: SFZ instruments (folders or .zip, with .wav,
-.flac, .ogg or .mp3 samples), folders of samples, DX7 `.syx` files, and fomajam's kits. A folder of files named after
-drum voices (`bd.wav`, `sd.wav`, ...) becomes a drum kit, one with notes in the names (`piano-C4.wav`) is spread over
-the keys, any other is one sample to a key.
+The page's **Manager** tab shows what is on the FM-1, and changes it: read it, add, rename, move, listen to or remove
+instruments and DX7 voices, and write it back. It adds SFZ instruments (folders or .zip, with .wav, .flac, .ogg or .mp3
+samples), folders of samples, DX7 `.syx` files, and fomajam's kits. A folder of files named after drum voices (`bd.wav`, `sd.wav`, ...) becomes a drum kit, one with notes in the names (`piano-C4.wav`) is spread over
+the keys, any other is one sample to a key. To make or edit SFZ files, there is
+[sfzmaker](https://konsumer.js.org/sfzmaker/).
 
 There is room for **264 KiB** (92 KiB on the SMK-37), in 4 bits a sample: about 24 seconds at 22 kHz. A library that is
 bigger gets a lower sample rate, then shorter samples. Large multisampled instruments will not sound as they do on a
 computer.
+
+It all comes out again, too: an instrument as a .zip with its `.sfz` and `samples/`, DX7 voices as `.syx` (one, or banks
+of 32), or everything in one .zip. DX7 voices are kept in the bank (up to 128) or in the song's cartridge (32, which take
+no room from the samples). **Back up the FM-1** saves its song and bank as they are, to restore later.
 
 Without a browser:
 
@@ -72,7 +77,7 @@ LFOs, crossfades by key, velocity and controller, velocity curves, controllers, 
 it, `<control>`, `<master>`, `#define`, `#include` and the `*sine`, `*saw`, `*square`, `*triangle` and `*noise` generators.
 
 Not played: SFZ 2's own envelopes (`eg1_...`), more than one of its LFOs on each of pitch, filter and volume, `<curve>`,
-`<effect>`, and ARIA's extended controllers (above 127). The Library tab lists every opcode it left out.
+`<effect>`, and ARIA's extended controllers (above 127). The Manager tab lists every opcode it left out.
 
 ## Songs, and other gear
 
