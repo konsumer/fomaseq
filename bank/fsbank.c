@@ -90,6 +90,7 @@ typedef struct {
 typedef struct {
   const char *path;
   int32_t end, loop0, loop1; /* from the opcodes, in the file's frames; -1 not said */
+  int32_t start;             /* what is before it no region plays (a slice of a long file): it's left out */
   uint8_t reverse, looped, tail, channel, state;
   double fade;           /* loop_crossfade, seconds */
   uint32_t rate, frames; /* the file's */
@@ -1149,7 +1150,10 @@ static void size_up(smp_t *s, double rate, double seconds) { /* what of it goes 
   int32_t z = s->loop1 > 0 ? s->loop1 : s->f_loop1;
   z = z > (int32_t)s->frames ? (int32_t)s->frames : z;
   int looped = s->looped && z > a + 1 && !s->reverse;
-  int cycle = looped && z - a < 4096 && z < 8192; /* a wave of a few cycles: as it is */
+  s->start = s->start >= end ? end - 1 : s->start;
+  s->start = looped && s->start > a ? a : s->start;
+  s->start = s->start < 0 ? 0 : s->start;
+  int cycle = looped && z - a < 4096 && z - s->start < 8192; /* a wave of a few cycles: as it is */
   double r = cycle || s->rate < rate ? s->rate : rate;
   double q = r / s->rate;
   s->l0 = s->l1 = 0;
@@ -1158,12 +1162,12 @@ static void size_up(smp_t *s, double rate, double seconds) { /* what of it goes 
     int32_t l = rnd((z - a) * q);
     l = l < 8 ? 8 : l;
     q = (double)l / (z - a);
-    s->l0 = (uint32_t)rnd(a * q);
+    s->l0 = (uint32_t)rnd((a - s->start) * q);
     s->l1 = s->l0 + (uint32_t)l;
-    s->len = s->tail ? (uint32_t)rnd(end * q) : s->l1;
+    s->len = s->tail ? (uint32_t)rnd((end - s->start) * q) : s->l1;
     s->len = s->len < s->l1 ? s->l1 : s->len;
   } else {
-    s->len = (uint32_t)rnd(end * q);
+    s->len = (uint32_t)rnd((end - s->start) * q);
     if (s->len > seconds * r) {
       s->len = (uint32_t)(seconds * r);
       s->faded = 1;
@@ -1196,6 +1200,25 @@ static uint32_t total(fsb_t *b, double rate, double seconds) {
 int fsb_plan(fsb_t *b, uint32_t capacity, uint32_t max_rate, int stereo) {
   /* a stereo file: two samples, and each region of it two */
   int regs = b->regs, smps = b->smps;
+  /* where each one is first played from: the smallest offset (0 when something can take it further back) */
+  for (int i = 0; i < smps; i++) {
+    b->smp[i].start = 0x7FFFFFFF;
+  }
+  for (int i = 0; i < regs; i++) {
+    int32_t at = 0, back = 0;
+    for (int o = b->reg[i].ops, n = 0; n < b->reg[i].n; n++, o = b->op[o].next) {
+      if (b->op[o].id == FSB_OFFSET && b->op[o].src == FSB_SET) {
+        at = b->op[o].val;
+      } else if ((b->op[o].id == FSB_OFFSET || b->op[o].id == FSB_OFFSET_RANDOM) && b->op[o].val < 0) {
+        back = 1;
+      }
+    }
+    if (b->reg[i].sample >= 0) {
+      smp_t *s = &b->smp[b->reg[i].sample];
+      at = back ? 0 : at;
+      s->start = at < s->start ? at : s->start;
+    }
+  }
   for (int i = 0; stereo && i < smps; i++) {
     if (b->smp[i].state && b->smp[i].channels == 2 && b->smps < b->max_smps) {
       b->smp[b->smps] = b->smp[i];
@@ -1353,12 +1376,12 @@ void fsb_sample_pcm(fsb_t *b, int i, const float *pcm) {
   int32_t pred = 0, idx = 0;
   fsb_key_t *keys = 0;
   if (s->fmt == FSB_ADPCM) {
-    double d = (at_frame(&w, 1) - at_frame(&w, 0)) * 32768;
+    double d = (at_frame(&w, s->start + 1) - at_frame(&w, s->start)) * 32768;
     d = d < 0 ? -d : d;
     while (idx < 88 && STEP[idx] < d) {
       idx++;
     }
-    pred = lim(at_frame(&w, 0) * 32767, -32768, 32767);
+    pred = lim(at_frame(&w, s->start) * 32767, -32768, 32767);
     s->s.pred0 = (int16_t)pred, s->s.idx0 = (uint8_t)idx;
     s->s.frames = s->s.data + (((s->len + 1) / 2 + 3) & ~3u);
     keys = (fsb_key_t *)(b->out + s->s.frames);
@@ -1367,7 +1390,7 @@ void fsb_sample_pcm(fsb_t *b, int i, const float *pcm) {
   for (uint32_t k = 0; k < s->len; k++) {
     double p = ((double)k - s->l0) / s->ratio + w.a, y = 0;
     if (!s->l1) {
-      p = k / s->ratio;
+      p = k / s->ratio + s->start;
     }
     if (straight) {
       y = at_frame(&w, rnd(p));
@@ -1453,6 +1476,7 @@ const uint8_t *fsb_finish(fsb_t *b, uint32_t *size) {
         int32_t v = b->op[o].val;
         int id = b->op[o].id;
         if (id == FSB_OFFSET || id == FSB_OFFSET_RANDOM) {
+          v -= s && id == FSB_OFFSET && b->op[o].src == FSB_SET ? s->start : 0;
           v = rnd(v * (s ? s->ratio : 1) / 4);
         }
         if (id == FSB_KEYCENTER && r->center_auto && s && s->root >= 0) {
