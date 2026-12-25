@@ -139,14 +139,6 @@ int text_width(const char *s, int font) {
 int text_height(int font) { return font_of(font)->h; }
 
 /* ---- sound helpers */
-int32_t sine(uint32_t phase) { /* a refined parabola, ~0.1 % */
-  int32_t x = (int32_t)phase >> 16, ax = x < 0 ? -x : x, y, ay;
-  y = (x * (32768 - ax)) >> 13; /* 4x(1-|x|), Q15 */
-  ay = y < 0 ? -y : y;
-  y += ((((y * ay) >> 15) - y) * 7373) >> 15; /* + 0.225 (y|y| - y) */
-  return y > 32767 ? 32767 : y < -32767 ? -32767
-                                        : y;
-}
 
 /* f * 2^32 / 44100 for MIDI 120..131 (C9..B9); lower octaves shift right */
 static const uint32_t INC_C9[12] = {815363807u, 863847862u, 915214929u, 969636441u, 1027294024u, 1088380105u, 1153098554u, 1221665363u, 1294309365u, 1371273005u, 1452813141u, 1539201906u};

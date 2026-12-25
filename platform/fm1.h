@@ -265,11 +265,35 @@ const uint8_t *sysex_read(uint32_t *n);
 void sysex_done(void);
 
 /* ---- helpers for sound without floats */
-int32_t sine(uint32_t phase);          /* a full cycle over 2^32 -> -32767..32767 */
+/* a full cycle over 2^32 -> -32767..32767: a refined parabola, ~0.1 %. (Always inline: a call a sample costs more than it) */
+static inline __attribute__((always_inline)) int32_t sine(uint32_t phase) {
+  int32_t x = (int32_t)phase >> 16, ax = x < 0 ? -x : x, y, ay;
+  y = (x * (32768 - ax)) >> 13; /* 4x(1-|x|), Q15 */
+  ay = y < 0 ? -y : y;
+  y += ((((y * ay) >> 15) - y) * 7373) >> 15; /* + 0.225 (y|y| - y) */
+  y = y < 32767 ? y : 32767;
+  return y > -32767 ? y : -32767;
+}
 uint32_t note_inc(int note);           /* phase step per frame of a MIDI note (0..127) at SAMPLE_RATE */
 uint32_t random32(void);               /* xorshift */
 void format_int(char *buf, int32_t v); /* decimal, buf of 12 */
 void print(const char *s);             /* to the emulator's console (nothing on the FM-1) */
+
+/* code (HOT) and constants (HOT_DATA) kept in RAM, not in flash behind its small cache: for what audio() runs all the
+ * time. 21 KiB in all */
+#if defined(__wasm__) || defined(FOMA_HOST)
+#define HOT
+#define HOT_DATA
+#else
+#define HOT __attribute__((section(".hot_text")))
+#define HOT_DATA __attribute__((section(".hot_data")))
+#endif
+
+/* before a short loop that runs for every sample: four turns written out, as the chip's jumps cost more than its sums */
+#define UNROLL _Pragma("clang loop unroll_count(4)")
+
+/* yours if you like: a word ./fm1 flash --load shows next to how long audio() takes */
+uint32_t app_stat(void);
 
 /* between writing what audio() (an interrupt) reads and the flag that says it's there: the compiler keeps their order */
 #define compiler_barrier() __asm__ volatile("" :: \

@@ -90,7 +90,7 @@ static int32_t tanh_q15(int32_t u) { /* u: Q12 */
     int i = a >> 7, fr = a & 127;
     y = TANH[i] + ((TANH[i + 1] - TANH[i]) * fr >> 7);
   }
-  return u < 0 ? -y : y;
+  return (y ^ u >> 31) - (u >> 31);
 }
 
 /* a phase step moved by semitones */
@@ -265,13 +265,14 @@ void drums_kill(int t) {
   }
 }
 
-/* one voice into out for n frames */
-static void voice_render(dv_t *v, int32_t *out, uint32_t n) {
+/* one voice into out for n frames: written out for each kind, on a copy that the compiler can keep in registers */
+static inline __attribute__((always_inline)) void voice_as(dv_t *voice, int32_t *out, uint32_t n, const int kind) {
+  dv_t copy = *voice, *v = &copy;
   const patch_t *p = v->p;
   uint32_t choke = TAU[TAU_CHOKE];
   for (uint32_t i = 0; i < n; i++) {
     int32_t x = 0, quiet = 0, bp, hp;
-    switch (v->kind) {
+    switch (kind) {
       case K_SWEPT: {
         int32_t sweep = v->m[0] * (v->env[0] >> 15) >> 15; /* Q12 */
         v->ph[0] += v->inc[0] + (uint32_t)(((int64_t)v->inc[0] * sweep) >> 12);
@@ -388,17 +389,43 @@ static void voice_render(dv_t *v, int32_t *out, uint32_t n) {
     out[i] += x;
     if (quiet) {
       v->on = 0;
-      return;
+      break;
     }
+  }
+  *voice = copy;
+}
+HOT static void voice_render(dv_t *v, int32_t *out, uint32_t n) {
+  switch (v->kind) {
+    case K_SWEPT:
+      voice_as(v, out, n, K_SWEPT);
+      break;
+    case K_SNARE:
+      voice_as(v, out, n, K_SNARE);
+      break;
+    case K_METAL:
+      voice_as(v, out, n, K_METAL);
+      break;
+    case K_PING:
+      voice_as(v, out, n, K_PING);
+      break;
+    case K_CLAP:
+      voice_as(v, out, n, K_CLAP);
+      break;
+    default:
+      voice_as(v, out, n, K_NOISE);
+      break;
   }
 }
 
-void drums_render(int t, int32_t *out) {
+HOT int drums_render(int t, int32_t *out) {
+  int any = 0;
   for (int i = 0; i < DV; i++) {
     if (dv[i].on && dv[i].track == t) {
       voice_render(&dv[i], out, CTL);
+      any = 1;
     }
   }
+  return any;
 }
 
 const int16_t *gain_table(void) { return &GAIN[0][0]; } /* for test/render.c --calibrate */

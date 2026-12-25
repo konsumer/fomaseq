@@ -118,10 +118,10 @@ int dx7_valid(const uint8_t vced[DX_BYTES]) {
 }
 
 /* ---- the tables' lookups */
-static inline int32_t sin24(int32_t ph) { /* a cycle over 2^24, Q24 */
+static inline __attribute__((always_inline)) int32_t sin24(int32_t ph) { /* a cycle over 2^24, Q24 */
   int i = ph >> 14 & 1023, f = ph & 16383;
   int32_t a = DX_SIN[i], b = DX_SIN[i + 1];
-  return a + (int32_t)(((int64_t)(b - a) * f) >> 14);
+  return a + ((b - a) * f >> 14); /* (steps under 2^17: it fits) */
 }
 static int32_t exp24(int32_t x) { /* 2^x, both Q24 */
   int i = x >> 14 & 1023, f = x & 16383, sh = 6 - (x >> 24);
@@ -392,12 +392,10 @@ void dx7_kill(int t) {
     }
   }
 }
-int dx7_voices(void) {
-  int n = 0;
+void dx7_voices(uint8_t *n) {
   for (int i = 0; i < DX_VOICES; i++) {
-    n += voice[i].on && !voice[i].dying;
+    n[voice[i].track] += voice[i].on && !voice[i].dying;
   }
-  return n;
 }
 static dxv_t *victim(uint32_t *score) {
   dxv_t *best = 0;
@@ -416,12 +414,14 @@ uint32_t dx7_victim(void) {
   victim(&s);
   return s;
 }
-void dx7_steal(void) {
+int dx7_steal(void) {
   uint32_t s;
   dxv_t *x = victim(&s);
-  if (x) {
-    x->dying = 1;
+  if (!x) {
+    return 0;
   }
+  x->dying = 1;
+  return x->track;
 }
 
 /* ---- the operators. Each algorithm is six steps, operator 6 first: bits 0-1 the bus it writes (0 the output), bit 2 it
@@ -437,27 +437,41 @@ int dx7_carriers(int alg) { /* bit 0: operator 1 is heard */
 }
 #define SILENT 1120 /* a gain nobody hears */
 
-static void op_run(op_t *o, int32_t to, const int32_t *in, int32_t *out, int add, int32_t *fb, int fbs) {
-  int32_t g = o->gain, dg = (to - g + CTL / 2) >> LG_N, step = o->step;
+/* (a small function for each case: all in one, inside voice_run, the chip runs out of registers) */
+#define OP_LOOP(name, M, OUT)                                                                                                          \
+  HOT static __attribute__((noinline)) void name(uint32_t ph, uint32_t step, int32_t g, int32_t dg, const int32_t *in, int32_t *out) { \
+    UNROLL                                                                                                                             \
+    for (int i = 0; i < CTL; i++) {                                                                                                    \
+      g += dg;                                                                                                                         \
+      int32_t y = (int32_t)(((int64_t)sin24((int32_t)(ph + (uint32_t)(M))) * g) >> 24);                                                \
+      out[i] OUT y;                                                                                                                    \
+      ph += step;                                                                                                                      \
+    }                                                                                                                                  \
+  }
+OP_LOOP(op_set, 0, =)
+OP_LOOP(op_add, 0, +=)
+OP_LOOP(op_mod_set, in[i], =)
+OP_LOOP(op_mod_add, in[i], +=)
+HOT static __attribute__((noinline)) void op_fb(const op_t *o, int32_t dg, int32_t *out, int32_t add, int32_t *fb, int sh) {
+  int32_t y0 = fb[0], y = fb[1], g = o->gain, step = o->step; /* add: -1, or 0 to replace what's there */
   uint32_t ph = o->phase;
+  for (int i = 0; i < CTL; i++) {
+    g += dg;
+    int32_t m = (y0 + y) >> sh;
+    y0 = y;
+    y = (int32_t)(((int64_t)sin24((int32_t)(ph + (uint32_t)m)) * g) >> 24);
+    out[i] = (out[i] & add) + y;
+    ph += (uint32_t)step;
+  }
+  fb[0] = y0, fb[1] = y;
+}
+static void op_run(const op_t *o, int32_t to, const int32_t *in, int32_t *out, int add, int32_t *fb, int fbs) {
+  int32_t dg = (to - o->gain + CTL / 2) >> LG_N;
   if (fb) {
-    int32_t y0 = fb[0], y = fb[1];
-    for (int i = 0; i < CTL; i++) {
-      g += dg;
-      int32_t m = (y0 + y) >> (fbs + 1);
-      y0 = y;
-      y = (int32_t)(((int64_t)sin24((int32_t)(ph + (uint32_t)m)) * g) >> 24);
-      out[i] = add ? out[i] + y : y;
-      ph += (uint32_t)step;
-    }
-    fb[0] = y0, fb[1] = y;
+    op_fb(o, dg, out, add ? -1 : 0, fb, fbs + 1);
   } else {
-    for (int i = 0; i < CTL; i++) {
-      g += dg;
-      int32_t y = (int32_t)(((int64_t)sin24((int32_t)(ph + (uint32_t)(in ? in[i] : 0))) * g) >> 24);
-      out[i] = add ? out[i] + y : y;
-      ph += (uint32_t)step;
-    }
+    (in ? add ? op_mod_add : op_mod_set : add ? op_add
+                                              : op_set)((uint32_t)o->phase, (uint32_t)o->step, o->gain, dg, in, out);
   }
 }
 
@@ -484,7 +498,7 @@ static const uint8_t AMS[4] = {0, 66, 109, 255};
 
 /* the machine's quick knobs (e[]): BRIT and EDGE lift the modulators and the feedback, ATCK and DCAY the carriers'
  * envelopes in time, VIBR and TREM what the wheel does without the wheel */
-static void voice_run(dxv_t *x, int32_t *out, int32_t lfov, const track_t *d, int32_t bend) {
+HOT static void voice_run(dxv_t *x, int32_t *out, int32_t lfov, const track_t *d, int32_t bend) {
   const uint8_t *v = d->data, *alg = ALGORITHM[v[V_ALG]];
   int32_t bus[2][CTL], to[6];
   int t = x->track, fbs = v[V_FB] + (d->e[1] >> 3) > 0 ? 8 - clampi(v[V_FB] + (d->e[1] >> 3), 1, 7) : 16;
@@ -556,7 +570,7 @@ static void voice_run(dxv_t *x, int32_t *out, int32_t lfov, const track_t *d, in
   }
 }
 
-void dx7_render(int t, stereo_t *out) {
+HOT int dx7_render(int t, stereo_t *out) {
   const track_t *d = &song.track[t];
   int any = 0;
   int32_t buf[CTL], lfov = 0, bend = 0;
@@ -576,7 +590,7 @@ void dx7_render(int t, stereo_t *out) {
     voice_run(x, buf, lfov, d, bend);
   }
   if (!any) {
-    return;
+    return 0;
   }
   /* the more carriers, the quieter each, as in the chip (it divides by their number: a little less strict here) */
   static const uint16_t SHARE[7] = {256, 256, 160, 120, 100, 86, 76};
@@ -590,4 +604,5 @@ void dx7_render(int t, stereo_t *out) {
     out->l[k] += y;
     out->r[k] += y;
   }
+  return 1;
 }

@@ -6,7 +6,6 @@
 
 #include "song.h"
 
-int32_t sine(uint32_t ph) { return (int32_t)(sin(ph / 4294967296.0 * 2 * M_PI) * 32767); }
 uint32_t note_inc(int n) { return (uint32_t)(440.0 * pow(2, (n - 69) / 12.0) / 44100 * 4294967296.0); }
 static uint32_t now_ms;
 uint32_t millis(void) { return now_ms; }

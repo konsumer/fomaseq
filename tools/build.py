@@ -50,6 +50,7 @@ LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"  # the file name the SPL looks for
 CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
 INCLUDES = ["-Iplatform", "-Iplatform/hal", "-Iplatform/src", "-Iplatform/gen", "-Ibank", "-Ibuild/gen", "-Ivendor/felucca-engines/src", "-Ivendor/felucca"]
+SOUND = {"engine", "sampler", "dx7", "synths", "drums", "fx"}  # what audio() runs: for speed, not size
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
 
@@ -317,7 +318,10 @@ def build_app(cfg, t):
     cmds.append(("cc", "-c", s, "-o", objs[-1]))
   for s in [PLAT / "fm1.c", *sources()]:
     objs.append(FW / (("platform_" if s.parent == PLAT else "app_") + s.stem + ".o"))
-    cmds.append(("cc", *flags, "-c", s, "-o", objs[-1]))
+    fast = ["-O2"] if s.stem in SOUND else []  # (after -Os: the last one counts)
+    if fast or s.stem == "fm1":  # fm1.h HOT: calls between the flash and the RAM are too far for the short ones
+      fast += ["-mllvm", "-pi32v2-large-program=1"]
+    cmds.append(("cc", *flags, *fast, "-c", s, "-o", objs[-1]))
   tc_all(*cmds)
   elf = FW / "firmware.elf"
   ld = PLAT / "app.ld"
@@ -332,12 +336,13 @@ def build_app(cfg, t):
     tc("ld", "--gc-sections", "-e", "_start", "-T", ld, *objs, "-o", elf)
   except BuildError as e:
     raise BuildError(explain_link(str(e))) from None
-  for sect in ("text.bin", "data.bin", "ramtext.bin"):
+  for sect in ("text.bin", "data.bin", "ramtext.bin", "hot.bin"):
     (FW / sect).unlink(missing_ok=True)
   *_, syms, dis, rt = tc_all(
     ("objcopy", "-O", "binary", "-j", ".text", elf, FW / "text.bin"),
     ("objcopy", "-O", "binary", "-j", ".data", elf, FW / "data.bin"),
     ("objcopy", "-O", "binary", "-j", ".ram_text", elf, FW / "ramtext.bin"),
+    ("objcopy", "-O", "binary", "-j", ".hot_text", elf, FW / "hot.bin"),
     ("objdump", "-t", elf),
     ("objdump", "-d", elf),
     ("objdump", "-d", "-j", ".ram_text", elf),
@@ -349,7 +354,7 @@ def build_app(cfg, t):
 
   img = bytearray((FW / "text.bin").read_bytes())
   # .ram_text and .data follow .text at their load addresses; crt0 copies them by words
-  for sect, lname in (("ramtext.bin", "_rt_load"), ("data.bin", "_data_load")):
+  for sect, lname in (("ramtext.bin", "_rt_load"), ("hot.bin", "_hot_load"), ("data.bin", "_data_load")):
     load = symv(lname)
     if load % 4:
       raise BuildError(f"{lname} {load:#x} is not word aligned")

@@ -12,9 +12,9 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 FS = 44100
 
 
-def table(name, values):
+def table(name, values, where=""):
   rows = [", ".join(str(v) for v in values[i : i + 8]) for i in range(0, len(values), 8)]
-  return f"static const int32_t {name}[{len(values)}] = {{\n    " + ",\n    ".join(rows) + "};\n"
+  return f"static const int32_t {name}[{len(values)}]{where} = {{\n    " + ",\n    ".join(rows) + "};\n"
 
 
 def tables():
@@ -24,7 +24,7 @@ def tables():
   fine = [round(math.log2(1 + 0.01 * i) * (1 << 24)) for i in range(100)]
   return (
     "/* made by tools/dx7_tables.py: do not edit */\n#ifndef DX7_TABLES_H\n#define DX7_TABLES_H\n#include <stdint.h>\n\n"
-    + "/* a cycle, Q24 */\n" + table("DX_SIN", sin)
+    + "/* a cycle, Q24 */\n" + table("DX_SIN", sin, " HOT_DATA")
     + "/* 2^(n/1024), Q30 */\n" + table("DX_EXP", exp)
     + f"/* 2^(n/1024) Hz x 2^20: the phase step at {FS} Hz, a cycle 2^24 */\n" + table("DX_FREQ", freq)
     + "/* log2(1 + n/100), Q24: an operator's FINE */\n" + table("DX_FINE", fine)

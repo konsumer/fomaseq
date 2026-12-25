@@ -43,9 +43,9 @@ typedef struct {
 } fx_t;
 static fx_t unit[UNITS];
 
-/* ---- the reverb's lines: Freeverb's combs, and allpasses for each side */
-static const uint16_t COMB[8] = {1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617}, ALLP[8] = {556, 441, 341, 225, 579, 464, 364, 248};
-#define REVERB_LEN (1116 + 1188 + 1277 + 1356 + 1422 + 1491 + 1557 + 1617 + 556 + 441 + 341 + 225 + 579 + 464 + 364 + 248)
+/* ---- the reverb's lines: Freeverb's combs, and allpasses for each side, at half the rate */
+static const uint16_t COMB[8] = {558, 594, 639, 678, 711, 745, 779, 809}, ALLP[8] = {278, 221, 171, 113, 289, 232, 182, 124};
+#define REVERB_LEN (558 + 594 + 639 + 678 + 711 + 745 + 779 + 809 + 278 + 221 + 171 + 113 + 289 + 232 + 182 + 124)
 #define DELAY_SIDE 12288u /* a side's line, at half the rate: 557 ms */
 #define CHORUS_LEN 2048u
 #define FLANGE_LEN 1024u /* a side */
@@ -99,7 +99,7 @@ static inline int32_t blend(int32_t dry, int32_t wet, int mix) { /* all of both 
 }
 static inline int32_t mulz(int32_t a, int32_t b) { /* a * b (Q15), rounded toward 0: else a loop never quite dies out */
   int32_t p = a * b;
-  return p < 0 ? -(-p >> 15) : p >> 15;
+  return (p + ((p >> 31) & 32767)) >> 15;
 }
 
 static int32_t block_peak(const stereo_t *s) {
@@ -132,7 +132,7 @@ static void delay(fx_t *x, const uint8_t *p, stereo_t *s) {
       x->a = to;
     }
     uint32_t whole = (uint32_t)x->a >> 8, frac = (uint32_t)x->a & 255, k = x->pos + DELAY_SIDE - whole;
-    uint32_t k0 = k % DELAY_SIDE, k1 = (k - 1) % DELAY_SIDE;
+    uint32_t k0 = k >= DELAY_SIDE ? k - DELAY_SIDE : k, k1 = k0 ? k0 - 1 : DELAY_SIDE - 1;
     int32_t wl = l[k0] + ((l[k1] - l[k0]) * (int32_t)frac >> 8), wr = r[k0] + ((r[k1] - r[k0]) * (int32_t)frac >> 8);
     int32_t in = (s->l[i] + s->r[i] + s->l[i + 1] + s->r[i + 1]) >> 2;
     x->lp[0] += (int32_t)(((int64_t)tone * (wr - x->lp[0])) >> 16);
@@ -147,37 +147,68 @@ static void delay(fx_t *x, const uint8_t *p, stereo_t *s) {
   }
 }
 
+/* Freeverb's combs and allpasses, each a whole block at a time (their lines are all longer than one), at half the rate:
+ * what they'd add over 11 kHz is damped anyway */
+#define HALF (CTL / 2)
 static void reverb(fx_t *x, const uint8_t *p, stereo_t *s) {
-  int32_t fb = 22938 + p[0] * 9175 / 127, damp = p[1] * 19660 / 127, cut = pole_coef(cut_g(p[2] * 60 + 1200));
-  for (int i = 0; i < CTL; i++) {
-    int32_t in = (s->l[i] + s->r[i]) >> 1, l = 0, r = 0;
-    x->hp[0] += (int32_t)(((int64_t)cut * (in * 16 - x->hp[0])) >> 16);
-    int32_t y = (in - (x->hp[0] >> 4)) >> 3;
-    int16_t *b = x->mem;
-    for (int c = 0; c < 8; c++) {
-      int32_t o = b[x->at[c]];
-      x->lp[c] = o + mulz(x->lp[c] - o, damp);
-      b[x->at[c]] = (int16_t)clip16(y + mulz(x->lp[c], fb));
-      if (++x->at[c] == COMB[c]) {
-        x->at[c] = 0;
-      }
-      l += o;
-      r += c & 1 ? -o : o;
-      b += COMB[c];
-    }
-    l >>= 1;
-    for (int a = 0; a < 8; a++) {
-      int32_t *q = a < 4 ? &l : &r, o = b[x->at[8 + a]];
-      b[x->at[8 + a]] = (int16_t)clip16(*q + o / 2);
-      if (++x->at[8 + a] == ALLP[a]) {
-        x->at[8 + a] = 0;
-      }
-      *q = o - *q;
-      b += ALLP[a];
-    }
-    s->l[i] = blend(s->l[i], l, p[3]);
-    s->r[i] = blend(s->r[i], r, p[3]);
+  int32_t fb = 22938 + p[0] * 9175 / 127, d1 = p[1] * 19660 / 127, damp = d1 * d1 >> 15; /* (a frame here is two) */
+  int32_t cut = pole_coef(cut_g(p[2] * 60 + 2400)), y[HALF], l[HALF], r[HALF], hp = x->hp[0];
+  for (int i = 0; i < HALF; i++) {
+    int32_t in = (s->l[2 * i] + s->r[2 * i] + s->l[2 * i + 1] + s->r[2 * i + 1]) >> 2;
+    hp += (int32_t)(((int64_t)cut * (in * 16 - hp)) >> 16);
+    y[i] = (in - (hp >> 4)) >> 3;
+    l[i] = r[i] = 0;
   }
+  x->hp[0] = hp;
+  int16_t *b = x->mem;
+  for (int c = 0; c < 8; c++) {
+    int32_t lp = x->lp[c], side = c & 1 ? -1 : 1;
+    uint32_t at = x->at[c], len = COMB[c];
+    for (uint32_t i = 0; i < HALF;) { /* up to the line's end, then from its start */
+      uint32_t to = len - at < HALF - i ? i + len - at : HALF;
+      int16_t *q = b + at;
+      at = at + (to - i) == len ? 0 : at + (to - i);
+      UNROLL
+      for (; i < to; i++) {
+        int32_t o = *q;
+        lp = o + mulz(lp - o, damp);
+        *q++ = (int16_t)clip16(y[i] + mulz(lp, fb));
+        l[i] += o;
+        r[i] += o * side;
+      }
+    }
+    x->lp[c] = lp;
+    x->at[c] = (uint16_t)at;
+    b += len;
+  }
+  for (int i = 0; i < HALF; i++) {
+    l[i] >>= 1;
+  }
+  for (int a = 0; a < 8; a++) {
+    int32_t *w = a < 4 ? l : r;
+    uint32_t at = x->at[8 + a], len = ALLP[a];
+    for (uint32_t i = 0; i < HALF;) {
+      uint32_t to = len - at < HALF - i ? i + len - at : HALF;
+      int16_t *q = b + at;
+      at = at + (to - i) == len ? 0 : at + (to - i);
+      UNROLL
+      for (; i < to; i++) {
+        int32_t o = *q;
+        *q++ = (int16_t)clip16(w[i] + o / 2);
+        w[i] = o - w[i];
+      }
+    }
+    x->at[8 + a] = (uint16_t)at;
+    b += len;
+  }
+  int32_t l0 = x->dc[0], r0 = x->dc[1];
+  for (int i = 0; i < HALF; i++) { /* back to the full rate */
+    int32_t l1 = l[i], r1 = r[i];
+    s->l[2 * i] = blend(s->l[2 * i], (l0 + l1) >> 1, p[3]), s->l[2 * i + 1] = blend(s->l[2 * i + 1], l1, p[3]);
+    s->r[2 * i] = blend(s->r[2 * i], (r0 + r1) >> 1, p[3]), s->r[2 * i + 1] = blend(s->r[2 * i + 1], r1, p[3]);
+    l0 = l1, r0 = r1;
+  }
+  x->dc[0] = l0, x->dc[1] = r0;
 }
 
 static inline int32_t tap(const int16_t *b, uint32_t mask, uint32_t pos, int32_t d) { /* d: Q8 samples back */
@@ -410,10 +441,20 @@ static void ring(fx_t *x, const uint8_t *p, stereo_t *s) {
   }
 }
 
+int fx_awake(int bus) { /* a tail to hear, or an effect to set up */
+  for (int s = 0; s < SLOTS; s++) {
+    const fx_t *x = &unit[bus * SLOTS + s];
+    int type = song.bus[bus].type[s];
+    if (type != x->type || (type && !x->none && x->quiet <= 1500)) {
+      return 1;
+    }
+  }
+  return 0;
+}
 void fx_run(int bus, int slot, stereo_t *s) {
   const bus_t *b = &song.bus[bus];
   fx_t *x = &unit[bus * SLOTS + slot];
-  const uint8_t *p = b->p[slot];
+  const uint8_t p[4] = {b->p[slot][0], b->p[slot][1], b->p[slot][2], b->p[slot][3]}; /* (a copy: nothing written can change it) */
   int type = b->type[slot] < FXS ? b->type[slot] : 0;
   if (type != x->type) {
     set_up(bus * SLOTS + slot, type);

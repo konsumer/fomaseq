@@ -65,7 +65,7 @@ static inline int32_t mulq16(int32_t a, uint32_t k)
 {
     return (int32_t)(((a >> 16) * (int32_t)k) + (int32_t)(((uint32_t)(a & 0xFFFF) * k) >> 16));
 }
-static inline int32_t clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline int32_t clamp(int32_t v, int32_t lo, int32_t hi) { v = v < hi ? v : hi; return v > lo ? v : lo; } /* fomaseq: so written, far faster on the FM-1 */
 /* a * b and x << n wrapped to 32 bits in unsigned arithmetic (defined in C; a signed overflow or a left shift
  * of a negative value is not), back to int32_t modulo 2^32 (GCC, Clang): the bits a two's-complement multiply
  * or shift gives */
