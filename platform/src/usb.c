@@ -65,6 +65,8 @@ static struct {
     uint8_t sx_len, sx_on;
     volatile uint8_t uboot_req;
     volatile uint8_t ota_req;    /* F0 22 24 35 7F F7: M-UPGRADE upgrade command (FELUCCA_OTA) */
+    uint8_t mirror_msg[8];       /* a Big Screen viewer's hello (FOMA_MIRROR): F0 7D 'B'|'F' 'S' ... F7 */
+    volatile uint8_t mirror_len; /* its length, 0 when mirror.c has it */
     uint8_t rx_pend;             /* EP1 OUT packet seen, not yet taken (the MIDI ring was too full) */
     uint32_t rx_held, rx_bad;    /* packets held back (NAK) for room, malformed events ignored */
 } usb;
@@ -80,6 +82,17 @@ static volatile uint8_t sx_ready, sx_collect, sx_busy;
 #define SXQ 64u
 static uint32_t sx_out_q[SXQ];
 static volatile uint32_t so_w, so_r;
+#endif
+
+#if FOMA_MIRROR
+/* Big Screen's SysEx packets (mirror.c fills it): they go after everything else, a whole message at a time, so a
+ * note waits at most for the end of one (43 packets, ~1.3 ms); MIDI clock (realtime) goes between its packets */
+#define MRQ 1024u
+static uint32_t mr_q[MRQ];
+static volatile uint32_t mq_w, mq_r;
+static uint8_t mq_mid; /* inside a message: nothing else until its end */
+#else
+#define mq_mid 0
 #endif
 
 /* MIDI rings: 4-byte USB-MIDI event packets. In: the cable nibble is where it came from (0 USB, 1 the TRS jack) */
@@ -147,7 +160,7 @@ static const uint8_t STR1[] = {42, 3, 'H', 0, 0xFC, 0, 'g', 0, 'e', 0, 'l', 0, '
 static const uint8_t STR2[] = {30, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0, ' ', 0, 'U', 0, 'p', 0,
                                'd', 0, 'a', 0, 't', 0, 'e', 0};
 #else
-static const uint8_t STR2[] = {16, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0};
+static uint8_t STR2[2 + 2 * 16]; /* the product name: APP_NAME (firmware.json "name"), filled in on first ask */
 #endif
 
 static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
@@ -172,8 +185,20 @@ static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
             *l = sizeof STR1;
             return 1;
         case 2:
+#ifndef FELUCCA_LOADER
+            if (!STR2[0]) {
+                int n = 0;
+                for (; APP_NAME[n] && n < 16; n++)
+                    STR2[2 + 2 * n] = (uint8_t)APP_NAME[n];
+                STR2[0] = (uint8_t)(2 + 2 * n);
+                STR2[1] = 3;
+            }
+            *d = STR2;
+            *l = STR2[0];
+#else
             *d = STR2;
             *l = sizeof STR2;
+#endif
             return 1;
         default:
             return 0;
@@ -409,9 +434,41 @@ stall:
     sie_wr(S_CSR0, 0x60);
 }
 
+#ifndef FELUCCA_LOADER
+/* fomaseq: Yamaha's SysEx (F0 43 ...) for the app (fm1.h sysex_read), whole, up to a DX7 bank */
+static uint8_t app_sx[4104] __attribute__((section(".pool")));
+static volatile uint32_t app_sx_n;                     /* a whole message waits: its length */
+static uint32_t app_sx_pos;                            /* 0: not inside one */
+static void app_sysex_byte(uint8_t b)
+{
+    if (app_sx_n || b >= 0xF8u)
+        return;
+    if (b == 0xF0u) {
+        app_sx[0] = b;
+        app_sx_pos = 1;
+        return;
+    }
+    if (!app_sx_pos)
+        return;
+    if ((app_sx_pos == 1u && b != 0x43u) || ((b & 0x80u) && b != 0xF7u) || app_sx_pos >= sizeof app_sx) {
+        app_sx_pos = 0;
+        return;
+    }
+    app_sx[app_sx_pos++] = b;
+    if (b == 0xF7u) {
+        RING_PUBLISH();
+        app_sx_n = app_sx_pos;
+        app_sx_pos = 0;
+    }
+}
+#endif
+
 /* SysEx assembly: only short commands matter here */
 static void sysex_byte(uint8_t b)
 {
+#ifndef FELUCCA_LOADER
+    app_sysex_byte(b);
+#endif
     static const uint8_t UBOOT_KEY[6] = {0xF0, 0x22, 0x24, 0x35, 0x7D, 0xF7};
     if (b >= 0xF8u)
         return;                                        /* realtime may occur anywhere in SysEx */
@@ -444,6 +501,19 @@ static void sysex_byte(uint8_t b)
         usb.sysex[usb.sx_len++] = b;
     if (b == 0xF7) {
         uint32_t i, ok = usb.sx_len == 6u;
+#if FOMA_MIRROR
+        if (usb.sx_len <= sizeof usb.mirror_msg && usb.sx_len >= 6u && usb.sysex[1] == 0x7D && usb.sysex[3] == 'S' &&
+            (usb.sysex[2] == 'F' || usb.sysex[2] == 'B')) {
+            if (!usb.mirror_len) {                      /* mirror.c */
+                for (i = 0; i < usb.sx_len; i++)
+                    usb.mirror_msg[i] = usb.sysex[i];
+                usb.mirror_len = usb.sx_len;
+            }
+            sx_collect = 0;
+            usb.sx_on = 0;
+            return;
+        }
+#endif
         for (i = 0; ok && i < 6u; i++)
             ok = usb.sysex[i] == UBOOT_KEY[i];
         if (ok)
@@ -607,10 +677,25 @@ static void ota_frame_done(void)
 }
 #endif
 
+#if FOMA_MIRROR
+static int mo_realtime(void)                            /* the next MIDI out is realtime (clock): it may go inside */
+{                                                       /* Big Screen's SysEx */
+    uint32_t pkt;
+    RING_PUBLISH();
+    pkt = midi_out_q[mo_r % MQ];
+    return (pkt & 0x0Fu) == 0x0Fu && (pkt >> 8 & 0xFFu) >= 0xF8u;
+}
+#else
+#define mo_realtime() 0
+#endif
+
 static void ep1_tx(void)
 {
     uint32_t csr, n = 0;
-#if FELUCCA_OTA
+#if FELUCCA_OTA && FOMA_MIRROR
+    if (mo_w == mo_r && so_w == so_r && mq_w == mq_r)
+        return;
+#elif FELUCCA_OTA
     if (mo_w == mo_r && so_w == so_r)
         return;
 #else
@@ -624,7 +709,7 @@ static void ep1_tx(void)
     if (csr & 0x80u)
         sie_wr(S_TXCSR1, csr & ~0x80u);
 #if FELUCCA_OTA
-    while (so_r != so_w && n < 64u) {                   /* SysEx first, never split by notes */
+    while (!mq_mid && so_r != so_w && n < 64u) {        /* SysEx first, never split by notes */
         uint32_t pkt = sx_out_q[so_r % SXQ];
         ep1tx[n] = (uint8_t)pkt;
         ep1tx[n + 1] = (uint8_t)(pkt >> 8);
@@ -633,7 +718,7 @@ static void ep1_tx(void)
         n += 4u;
         so_r++;
     }
-    while (!sx_busy && so_r == so_w && mo_r != mo_w && n < 64u) {
+    while (!sx_busy && so_r == so_w && mo_r != mo_w && n < 64u && (!mq_mid || mo_realtime())) {
 #else
     while (mo_r != mo_w && n < 64u) {
 #endif
@@ -648,6 +733,21 @@ static void ep1_tx(void)
         RING_PUBLISH();
         mo_r++;
     }
+#if FOMA_MIRROR
+    while (mq_r != mq_w && n < 64u && (mq_mid || (!sx_busy && so_r == so_w && mo_r == mo_w))) {
+        uint32_t pkt;
+        RING_PUBLISH();
+        pkt = mr_q[mq_r % MRQ];
+        ep1tx[n] = (uint8_t)pkt;
+        ep1tx[n + 1] = (uint8_t)(pkt >> 8);
+        ep1tx[n + 2] = (uint8_t)(pkt >> 16);
+        ep1tx[n + 3] = (uint8_t)(pkt >> 24);
+        n += 4u;
+        mq_mid = (pkt & 0x0Fu) == 4u;                   /* CIN 4: more of it to come */
+        RING_PUBLISH();
+        mq_r++;
+    }
+#endif
     if (!n)
         return;
     fm1_usb_ep_send(1, ep1tx, n);

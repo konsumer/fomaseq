@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: ./fm1 build
+      - run: CC=clang sh test/run.sh
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

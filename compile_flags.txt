@@ -3,3 +3,7 @@
 -Iplatform/src
 -Iplatform/gen
 -Wall
+-Ibank
+-Ibuild/gen
+-Ivendor/felucca-engines/src
+-Ivendor/felucca

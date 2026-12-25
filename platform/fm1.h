@@ -23,11 +23,13 @@
 #define FOMA_MIDI_CLOCK 1 /* midi_clock: one MIDI clock for audio(), its own or followed: clock_*() */
 #endif
 #ifndef FOMA_BLUETOOTH
-#define FOMA_BLUETOOTH 0 /* bluetooth: BLE MIDI, bt_*() / ble_*() (and audio from a phone: the "mvave" platform) */
+#define FOMA_BLUETOOTH 0 /* bluetooth: BLE MIDI, bt_*() (firmware.json "boards": "fm1bt") */
 #endif
-/* FOMA_MVAVE: 1 when built on M-VAVE's FM1 SDK ("platform": "mvave" in firmware.json), else Felucca's platform */
-#ifndef FOMA_MVAVE
-#define FOMA_MVAVE 0
+/* the board: 0 the FM-1 (and the emulator), 1 the M-Vave SMK-37 (firmware.json "boards"). The calls below are the
+ * same on both; the SMK-37's extras (velocity, wheels, faders, its four more buttons, colored pads) answer
+ * "nothing there" on the FM-1 */
+#ifndef FOMA_SMK37
+#define FOMA_SMK37 0
 #endif
 
 void setup(void);
@@ -46,6 +48,15 @@ uint32_t keys(void);      /* bit k: key k held */
 int key_held(int k);
 int key_pressed(int k);
 int key_released(int k);
+int key_velocity(int k); /* 1..127: how hard key k was last played (SMK-37: its pad); the FM-1: always 100 */
+
+/* ---- the SMK-37's keybed (FOMA_SMK37 only): 37 keys, C3..C6. Its note keys are the pads; the keybed is apart,
+ * and its key 5 (F3) is where note key 0 is */
+#define KEYBED_COUNT 37
+#define KEYBED_F3 5
+int keybed_pressed(int k);
+int keybed_released(int k);
+int keybed_velocity(int k); /* 1..127 */
 
 /* ---- buttons */
 enum {
@@ -63,8 +74,23 @@ enum {
   BTN_SEQ,
   BTN_PLAY,
   BTN_REC,
+  BTN_KNOB_BANK, /* the SMK-37's own four: never pressed on the FM-1 */
+  BTN_FADER_BANK,
+  BTN_LEFT,
+  BTN_RIGHT,
   BTN_COUNT
 };
+/* the SMK-37's buttons by their labels: each is the FM-1 button it stands for (OCTAVE-/+, FX, ARP and SEQ have the
+ * FM-1's names; KNOB BANK, FADER BANK, < and > are above) */
+#define BTN_SCALE BTN_SEL
+#define BTN_CHORD BTN_ENV
+#define BTN_NOTE_REPEAT BTN_LFO
+#define BTN_PARA BTN_EDIT
+#define BTN_GLOBE BTN_GLO
+#define BTN_PATCH BTN_HOME
+#define BTN_BT BTN_SAVE
+#define BTN_SEQ_PLAY BTN_PLAY
+#define BTN_SEQ_REC BTN_REC
 uint32_t buttons(void); /* bit b: button b held */
 int button_held(int b);
 int button_pressed(int b);
@@ -84,8 +110,16 @@ enum {
 int32_t encoder(int e);
 uint32_t master_knob(void); /* the MASTER knob 0..1023; it is also the volume */
 
+/* ---- the SMK-37's wheels and faders (the FM-1: none) */
+int pitch_wheel(void); /* -8192..8191, 0 at rest (it calibrates itself as it is used); the FM-1: 0 */
+int mod_wheel(void);   /* 0..127, 0 at the bottom; the FM-1: 0 */
+#define FADER_COUNT 4
+int fader(int i); /* fader i (0..3, left to right): 0..127; -1 if there is none (the FM-1) */
+
 /* ---- LEDs */
 void led_key(int k, int on);
+void led_key_color(int k, uint16_t color); /* RGB565, 0 = off: the SMK-37's pads (the white keys) light in it; the
+                                              FM-1's key LEDs just go on */
 void led_button(int b, int on);
 void led_backlight(int level); /* every key and button glows dimly: 0 off, 1 low, 2 full */
 
@@ -145,11 +179,10 @@ uint32_t clock_bpm(void);                   /* BPM x 100: its tempo, or the foll
 #endif
 
 #if FOMA_BLUETOOTH
-/* ---- Bluetooth (bluetooth). Off until bt_enable(). BLE MIDI comes in through midi_read (MIDI_BLE) and midi_send
- * goes out over it too. Phones and computers connect to the FM-1 (it shows up as a BLE MIDI device). The "mvave"
- * platform also has: a phone or computer playing into the FM-1 (bt_audio_in), and ble_central(1), which makes it
- * connect to a BLE MIDI controller instead: ble_scan(), then ble_device() / ble_connect(). From loop();
- * the calls return 0 when taken, -2 busy (try again), -3 not ready */
+/* ---- Bluetooth MIDI (bluetooth). Off until bt_enable(BT_MIDI) (from loop()). Phones and computers connect to the FM-1
+ * (it shows up as a BLE MIDI device), or it connects to one itself (a controller, another FM-1): ble_scan() (15 s of
+ * looking), then ble_device() / ble_connect(). One link at a time, no pairing. MIDI from it comes in through midi_read
+ * (MIDI_BLE), and midi_send goes out over it too. bt_enable(0) switches it off (the link ends, advertising stops) */
 enum { BT_AUDIO = 1,
        BT_MIDI = 2 };
 enum { BLE_OFF,
@@ -162,24 +195,23 @@ enum { BLE_OFF,
        BLE_READY,
        BLE_DISCONNECTING };
 typedef struct {
-  uint8_t ready;                          /* the stack is up */
-  uint8_t audio_connected, audio_playing; /* a phone or computer, for audio */
-  uint8_t ble_role, ble_state;            /* ble_central's, BLE_* (BLE_READY: MIDI flows) */
-  uint8_t ble_count, ble_error;           /* devices found by ble_scan; the last failure (0 none) */
+  uint8_t ready;                          /* the radio has started */
+  uint8_t audio_connected, audio_playing; /* (foma's "mvave" platform only) */
+  uint8_t ble_role, ble_state;            /* BLE_* (BLE_READY: MIDI flows) */
+  uint8_t ble_count, ble_error;
 } bt_status_t;
-int bt_enable(int features); /* BT_AUDIO | BT_MIDI, 0 off */
+int bt_enable(int features); /* BT_MIDI, 0 off */
 void bt_status(bt_status_t *s);
-int ble_central(int on);                                           /* 0: others connect to the FM-1; 1: it connects to a controller */
-int ble_scan(void);                                                /* central: 15 s of looking for BLE MIDI devices */
-int ble_device(int i, char name[25], int *rssi);                   /* 0: device i of the scan */
-int ble_device_addr(int i, uint8_t addr[6], int *random);          /* 0: device i's address, least significant octet first
-                                                                    * ("mvave": -1, not known) */
+int ble_central(int on);                                           /* 1: you mean to connect out (bt_status's ble_role) */
+int ble_scan(void);                                                /* 15 s of looking for BLE MIDI devices */
+int ble_device(int i, char name[25], int *rssi);                   /* 0: device i of the scan (rssi: rough, larger is nearer) */
+int ble_device_addr(int i, uint8_t addr[6], int *random);          /* 0: device i's address (least significant octet first) */
 int ble_find(const uint8_t addr[6], int random, const char *name); /* the scan's index of that device (by address, else
                                                                     * by name when name is not empty), -1: not seen */
 int ble_connect(int i);
-int ble_disconnect(void);         /* leave the device we connected to (a computer connected to us stays) */
-int ble_forget(void);             /* forget the BLE pairings */
-const int32_t *bt_audio_in(void); /* in audio(): this block from Bluetooth (as audio_in), or 0 */
+int ble_disconnect(void); /* leave the device we connected to (a computer connected to us stays) */
+int ble_forget(void);
+const int32_t *bt_audio_in(void);
 #endif
 
 #if FOMA_USB_AUDIO
@@ -189,12 +221,48 @@ const int32_t *bt_audio_in(void); /* in audio(): this block from Bluetooth (as a
 const int32_t *audio_in(void);
 #endif
 
-/* ---- settings: up to SETTINGS_MAX bytes that survive power-off (three 4 KiB flash sectors, less a header). Saving stalls the sound for
+/* ---- settings: up to SETTINGS_MAX bytes that survive power-off (six 4 KiB flash sectors, less a header). Saving stalls the sound for
  * ~50 ms a sector:
  * save when nothing plays, never in a loop (flash wears out) */
-#define SETTINGS_MAX 12276u
+#define SETTINGS_MAX 24564u
 int settings_load(void *p, uint32_t n); /* 0: loaded; else p is untouched */
 int settings_save(const void *p, uint32_t n);
+
+/* ---- sharing: a helper on USB (fm1buddy) keeps what the app gives it on its SD card and brings it back later, as one
+ * block of up to SHARE_MAX bytes (the settings, say). The app supplies these two; without them there's nothing to share.
+ * Both are called between passes of loop(). See platform/src/share.c for how they travel
+ *   share_get(&n)    what to keep: the bytes, and how many
+ *   share_put(p, n)  take these back (share_get's, maybe from an older version of the app): SHARE_OK or why not */
+#define SHARE_MAX SETTINGS_MAX
+enum { SHARE_OK,
+       SHARE_BUSY,       /* not now (it's playing) */
+       SHARE_BAD,        /* not something it knows */
+       SHARE_INCOMPLETE, /* (the platform's: not all of it came, or it came wrong) */
+       SHARE_FAILED };   /* taken, but saving it didn't work */
+const void *share_get(uint32_t *n);
+int share_put(const void *p, uint32_t n);
+
+/* ---- the store: flash a helper fills with what's too big for the settings (fomajam: its samples), as block 1 of
+ * sharing. The app reads it as memory (the audio too: it's in the flash the code runs from). FM-1 and the emulator:
+ * STORE_MAX is 264 KiB; SMK-37: 92 KiB. Rewriting it stalls the sound (~50 ms a 4 KiB sector)
+ *   store_data(&n)  what's in it, as the helper wrote it (and checked): 0 (n 0) when nothing is
+ * The app may supply these two:
+ *   store_begin()   it's about to be rewritten: stop reading it. SHARE_OK, or SHARE_BUSY (not now: it's playing)
+ *   store_done()    it was (store_data has what's new, or nothing if it didn't finish) */
+#if FOMA_SMK37
+#define STORE_MAX (92u * 1024u)
+#else
+#define STORE_MAX (264u * 1024u)
+#endif
+const uint8_t *store_data(uint32_t *n);
+int store_begin(void);
+void store_done(void);
+
+/* ---- SysEx for the app: Yamaha's (F0 43 ... F7: DX7 voices and banks), in over USB. The next whole message, up to
+ * SYSEX_MAX bytes with its F0 and F7, or 0. Take it, then sysex_done(): the next one can come in after that */
+#define SYSEX_MAX 4104u
+const uint8_t *sysex_read(uint32_t *n);
+void sysex_done(void);
 
 /* ---- helpers for sound without floats */
 int32_t sine(uint32_t phase);          /* a full cycle over 2^32 -> -32767..32767 */
@@ -203,12 +271,16 @@ uint32_t random32(void);               /* xorshift */
 void format_int(char *buf, int32_t v); /* decimal, buf of 12 */
 void print(const char *s);             /* to the emulator's console (nothing on the FM-1) */
 
-/* big buffers (delay lines, samples): RAM is 96 KiB, the pool ~200 KiB more ("mvave": one RAM, POOL is ordinary)
+/* between writing what audio() (an interrupt) reads and the flag that says it's there: the compiler keeps their order */
+#define compiler_barrier() __asm__ volatile("" :: \
+                                                : "memory")
+
+/* big buffers (delay lines, samples): RAM is 96 KiB, the pool ~200 KiB more
  *   static int16_t delay[48000] POOL; */
-#if defined(__wasm__) || FOMA_MVAVE
+#if defined(__wasm__) || defined(FOMA_HOST) /* (a test on a computer) */
 #define POOL
 #else
-#define POOL __attribute__((section(".pool")))
+#define POOL __attribute__((section(".pool"), aligned(4))) /* aligned: word access into a byte buffer */
 #endif
 
 #endif
