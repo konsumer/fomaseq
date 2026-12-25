@@ -50,7 +50,8 @@ shows what KNOB1-4 do. The keys play the track; on the mix page they mute and so
 The page's **Manager** tab shows what is on the FM-1, and changes it: read it, add, rename, move, listen to or remove
 instruments and DX7 voices, and write it back. It adds SFZ instruments (folders or .zip, with .wav, .flac, .ogg or .mp3
 samples), folders of samples, DX7 `.syx` files, and fomajam's kits. A folder of files named after drum voices (`bd.wav`, `sd.wav`, ...) becomes a drum kit, one with notes in the names (`piano-C4.wav`) is spread over
-the keys, any other is one sample to a key.
+the keys, any other is one sample to a key. To make or edit SFZ files, there is
+[sfzmaker](https://konsumer.js.org/sfzmaker/).
 
 There is room for **264 KiB** (92 KiB on the SMK-37), in 4 bits a sample: about 24 seconds at 22 kHz. A library that is
 bigger gets a lower sample rate, then shorter samples. Large multisampled instruments will not sound as they do on a
