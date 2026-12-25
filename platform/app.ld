@@ -19,7 +19,10 @@ MEMORY
 SECTIONS
 {
     .text : { KEEP(*(.text.crt0)) *(.text*) *(.rodata*) . = ALIGN(4); _etext = .; } > XIP
-    .ram_text : { _rt_start = .; KEEP(*(.ram_text*)) . = ALIGN(4); _rt_end = .; } > RAMTEXT AT > XIP
+    .ram_text : { _rt_start = .; KEEP(*(.ram_text*)) . = ALIGN(4); } > RAMTEXT AT > XIP
+    /* fm1.h HOT: sound code. Copied (fm1.c) and guarded with .ram_text, but it may call into the flash */
+    .hot_text : { *(.hot_text*) . = ALIGN(4); *(.hot_data*) . = ALIGN(4); _rt_end = .; } > RAMTEXT AT > XIP
+    _hot_load = LOADADDR(.hot_text);
     _rt_load = LOADADDR(.ram_text);
     .data : { . = ALIGN(4); _data_start = .; *(.data*) *(.sdata*) . = ALIGN(4); _data_end = .; } > RAM AT > XIP
     _data_load = LOADADDR(.data);

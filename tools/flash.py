@@ -8,6 +8,7 @@
   tools/flash.py --list             every FM-1 on USB, numbered (with more than one: --port N before the rest picks one)
   tools/flash.py --id               only say what the FM-1 runs (FM-1_000: the USB rescue; ota-...: an install isn't finished)
   tools/flash.py --crash            the last crash the FM-1 recorded (from the firmware or the USB rescue)
+  tools/flash.py --load             how long audio() takes, over two seconds (100%: all the time there is)
   tools/flash.py --bt               the Bluetooth link: its state, what the last scan found (Bluetooth builds)
   tools/flash.py --radio            which radio records the last Bluetooth start used (this FM-1's stock ones?)
 
@@ -163,6 +164,18 @@ def show_crash(w, b):
   if b and b[0] >> 24 == 0xB1:
     out += f"\nbluetooth start-up: step {BLE_STEPS[step] if step < len(BLE_STEPS) else step}, group {b[0] & 0xFF}, op {b[2]} (+{b[3]}), last access 0x{b[4]:08x}, irqs {b[1]}, stop 0x{b[5]:08x}"
   return out
+
+
+def show_load(link):  # audio()'s time since it was last asked
+  link.drain()
+  link.send(frame(0x17))
+  end = time.monotonic() + 2
+  while time.monotonic() < end:
+    p = link.read(end - time.monotonic())
+    w = p and words(p, 0x17)
+    if w and w[0]:
+      return f"load {100 * w[1] / w[0] / w[5]:.0f}%  longest {100 * w[2] / w[5]:.0f}%  late {w[3]} of {w[0]} blocks  voices {w[4] & 255}, {w[4] >> 8} faded out early"
+  return None
 
 
 def parse_identity(p):
@@ -517,6 +530,15 @@ def main():
     up.midi.close()
     got = 0x12 in ans and show_crash(ans[0x12], ans.get(0x13))
     print(f"{dev[1][0]}: {got or 'no answer (a firmware from before --crash)'}")
+    return
+  if args == ["--load"]:
+    dev = up.find()
+    if not dev:
+      raise SystemExit("flash: no FM-1 found (USB cable, and no other app using it?)")
+    show_load(dev[0])
+    time.sleep(2)
+    print(f"{dev[1][0]}: {show_load(dev[0]) or 'no answer (a firmware from before --load)'}")
+    up.midi.close()
     return
   if args == ["--bt"]:
     dev = up.find()

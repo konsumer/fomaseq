@@ -77,7 +77,7 @@ static void ss_note_on(track_t *t, voice_t *v) {
   S->holdn = 0;
 }
 
-static void ss_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m) {
+HOT static void ss_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m) {
   ss_voice_t *S = ss_of(t, v);
   const int16_t *p = t->p;
   int32_t nv = clamp(p[P_E0], 1, 7), det = SS_DETUNE[p[P_E1] & 127];
@@ -101,14 +101,26 @@ static void ss_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vm
   int32_t cut = (p[P_E4] << 8) + m->cutoff, ic1 = S->ic1, ic2 = S->ic2, hp = S->hp;
   tsvf_coef(&flt, cut, p[P_E5]);
   int32_t bits = crsh ? 16 - crsh / 12 : 16, hold = 1 + crsh / 18, h = S->hold, hn = S->holdn;
+  int32_t sum[CTL];
   for (uint32_t i = 0; i < n; i++) {
-    int32_t x = 0;
-    for (int j = 0; j < nv; j++) {
-      int k = SS_ORDER[j];
-      x += mulq15(osc_saw(S->ph[k], inc[k]), j ? sd : c);
-      S->ph[k] += inc[k];
+    sum[i] = 0;
+  }
+  for (int j = 0; j < nv; j++) { /* a saw at a time; only next to its edge is there a corner to round */
+    int k = SS_ORDER[j];
+    uint32_t ph = S->ph[k], step = inc[k], near = 2 * step;
+    int32_t w = j ? sd : c;
+    for (uint32_t i = 0; i < n; i++) {
+      int32_t y = (int32_t)(ph >> 16) - 32768;
+      if (ph + step <= near) {
+        y = osc_saw(ph, step);
+      }
+      sum[i] += mulq15(y, w);
+      ph += step;
     }
-    x = mulq15(x, norm) * 3 / 2; /* (random phases: the sum is mostly well below its peak) */
+    S->ph[k] = ph;
+  }
+  for (uint32_t i = 0; i < n; i++) {
+    int32_t x = mulq15(sum[i], norm) * 3 / 2; /* (random phases: the sum is mostly well below its peak) */
     if (hpa) { /* the high-pass at the fundamental: the signal less its one-pole low-pass */
       hp += mulq15(x - hp, hpa);
       x -= hp;

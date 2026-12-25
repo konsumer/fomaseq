@@ -730,12 +730,10 @@ void sampler_kill(int t) {
   st[t].held[0] = st[t].held[1] = st[t].held[2] = st[t].held[3] = 0;
 }
 
-int sampler_voices(void) {
-  int n = 0;
+void sampler_voices(uint8_t *n) {
   for (int i = 0; i < VOICES; i++) {
-    n += voice[i].on && !voice[i].dying;
+    n[voice[i].track] += voice[i].on && !voice[i].dying;
   }
-  return n;
 }
 static sv_t *victim(uint32_t *score) {
   sv_t *best = 0;
@@ -754,12 +752,14 @@ uint32_t sampler_victim(void) {
   victim(&s);
   return s;
 }
-void sampler_steal(void) {
+int sampler_steal(void) {
   uint32_t s;
   sv_t *x = victim(&s);
-  if (x) {
-    x->dying = 1;
+  if (!x) {
+    return 0;
   }
+  x->dying = 1;
+  return x->track;
 }
 
 /* a step up at phase 0, rounded off against aliasing (polyBLEP): what to add around it */
@@ -777,7 +777,7 @@ static int32_t rounded(uint32_t ph, uint32_t inc) {
 }
 
 /* ---- a block of a voice */
-static void run(sv_t *x, stereo_t *out, stereo_t *fx) {
+HOT static void run(sv_t *x, stereo_t *out, stereo_t *fx) {
   const track_t *d = &song.track[x->track];
   int t = x->track;
   int32_t b[CTL];
@@ -913,8 +913,19 @@ static void run(sv_t *x, stereo_t *out, stereo_t *fx) {
   }
 }
 
-void sampler_render(int t, stereo_t *out, stereo_t *fx) {
-  now_block += t == 0;
+HOT int sampler_render(int t, stereo_t *out, stereo_t *fx) {
+  static uint16_t busy; /* the tracks with a voice */
+  int any = 0;
+  if (!t) {
+    now_block++;
+    busy = 0;
+    for (int i = 0; i < VOICES; i++) {
+      busy |= (uint16_t)(voice[i].on ? 1u << voice[i].track : 0);
+    }
+  }
+  if (!(busy >> t & 1)) {
+    return 0;
+  }
   for (int i = 0; i < VOICES; i++) {
     sv_t *x = &voice[i];
     if (x->on && x->track == t) {
@@ -926,6 +937,8 @@ void sampler_render(int t, stereo_t *out, stereo_t *fx) {
         x->dying = 1;
       }
       run(x, out, fx);
+      any = 1;
     }
   }
+  return any;
 }

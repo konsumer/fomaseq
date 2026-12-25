@@ -69,7 +69,7 @@
 
 /* ---------------------------------------------------------------- math --- */
 static inline int32_t px_m(int32_t a, int32_t b, int sh) { return (int32_t)(((int64_t)a * b) >> sh); }
-static inline int32_t px_clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline int32_t px_clamp(int32_t v, int32_t lo, int32_t hi) { v = v < hi ? v : hi; return v > lo ? v : lo; } /* fomaseq: so written, far faster on the FM-1 */
 
 static inline uint32_t px_rand(uint32_t *s)              /* xorshift32 */
 {
@@ -247,7 +247,8 @@ static int32_t px_stiff(int32_t s)
 
 /* ModalVoice::Process, the exciter's per-block part (MODAL and MEMB): its low-pass, the strike or,
  * bowed, Dust. f0c: the note (cycles Q32, <= 0.25); b, d: brightness and damping with the accent */
-static __attribute__((noinline)) void px_modal_exciter(px_modal_blk_t *B, px_modal_t *M, uint32_t f0c, int32_t brightness,
+/* (minsize, fomaseq: else its 64-bit division becomes a call to libgcc, which the FM-1 has not) */
+static __attribute__((noinline, minsize)) void px_modal_exciter(px_modal_blk_t *B, px_modal_t *M, uint32_t f0c, int32_t brightness,
                                                        int32_t b, int32_t d, int32_t accent, int32_t bow)
 {
     uint32_t cut;

@@ -284,14 +284,12 @@ void synths_kill(int t) { /* fades over a block */
   }
 }
 
-int synths_voices(void) {
-  int n = 0;
+void synths_voices(uint8_t *n) {
   for (int t = 0; t < NPART; t++) {
     for (int i = 0; i < NVOICE; i++) {
-      n += trk[t].v[i].active && trk[t].v[i].stage != 4;
+      n[t] += trk[t].v[i].active && trk[t].v[i].stage != 4;
     }
   }
-  return n;
 }
 static voice_t *victim(uint32_t *score) {
   voice_t *best = 0;
@@ -312,13 +310,17 @@ uint32_t synths_victim(void) {
   victim(&s);
   return s;
 }
-void synths_steal(void) {
+int synths_steal(void) {
   uint32_t s;
   voice_t *v = victim(&s);
-  if (v) {
-    v->gate = 0;
-    v->stage = 4;
+  for (int t = 0; v && t < NPART; t++) {
+    if (v >= trk[t].v && v < trk[t].v + NVOICE) {
+      v->gate = 0;
+      v->stage = 4;
+      return t;
+    }
   }
+  return 0;
 }
 
 /* one block of Felucca's ADSR; Q15 */
@@ -357,7 +359,7 @@ static int32_t env_tick(const track_t *T, voice_t *v) {
 static uint32_t vib_ph[TRACKS];
 #define VIB_INC 535693u /* 5.5 Hz a frame: 5.5 * 2^32 / 44100 */
 
-void synths_render(int t, int32_t *out) {
+int synths_render(int t, int32_t *out) {
   const uint32_t n = CTL;
   const song_track_t *s = &song.track[t];
   int e = IS_ENGINE(s->machine) ? s->machine - M_ANALOG : -1;
@@ -379,7 +381,7 @@ void synths_render(int t, int32_t *out) {
     any |= T->v[i].active;
   }
   if (e < 0 || !any) {
-    return;
+    return 0;
   }
   const engine_t *E = ENGINES[e];
   int wheel = clampi(cc_now[t][1] + touch_now[t], 0, 127);
@@ -444,4 +446,5 @@ void synths_render(int t, int32_t *out) {
   for (uint32_t i = 0; i < n; i++) {
     out[i] += mul15(buf[i], ex);
   }
+  return 1;
 }

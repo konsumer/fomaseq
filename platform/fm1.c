@@ -188,7 +188,20 @@ static void ota_commit(const uint8_t *parm) {
  * BLE start-up step << 8. 0x13, the BLE breadcrumb (fm1_ble_rf.h, 0s without Bluetooth): now, irqs, op, gop, addr,
  * stop, the crash's uptime_ms, etm[0]. With Bluetooth: 0x14 [k], the radio records the last start used (bt.c
  * bt_rf_kept) from k * 32; 0x15, the link (bt.c bt_report); 0x16 [i], device i of the scan; 0x19, our address */
+static volatile uint32_t ld_blocks, ld_us, ld_max, ld_late; /* audio()'s time since 0x17 last asked */
+__attribute__((weak)) uint32_t app_stat(void) { return 0; }
 static void platform_frame(uint32_t cmd, const uint8_t *b, uint32_t n) {
+  if (cmd == 0x17u && !n) { /* how long audio() takes: blocks, their us in all, the longest, how many were late, app_stat() */
+    uint32_t f = irq_save(), w[8] = {ld_blocks, ld_us, ld_max, ld_late, app_stat(), HALF_FRAMES * 22676u / 1000u, 0, 0};
+    ld_blocks = ld_us = ld_max = ld_late = 0;
+    irq_restore(f);
+    uint8_t o[32];
+    for (uint32_t i = 0; i < 32u; i++) {
+      o[i] = (uint8_t)(w[i / 4u] >> (8u * (i & 3u)));
+    }
+    ota_send_msg(cmd, o, sizeof o);
+    return;
+  }
   if ((cmd == 0x12u || cmd == 0x13u) && !n) {
     uint32_t w[8] = {0}, step = 0;
     uint8_t o[32];
@@ -620,7 +633,12 @@ void fm1_alnk0_irq(void) { /* via isr_alnk0 (hal/fm1_isr.S) */
     clock_block(HALF_FRAMES, fm1_ticks());
 #endif
     au_at = 0;
+    uint32_t t0 = micros();
     audio(o, HALF_FRAMES);
+    uint32_t us = micros() - t0;
+    ld_blocks++, ld_us += us;
+    ld_max = us > ld_max ? us : ld_max;
+    ld_late += us > HALF_FRAMES * 22676u / 1000u;
     for (i = 0; i < HALF_WORDS; i++) {
       int32_t v = (o[i] * master_q12) >> 12;
       o[i] = v > 32767 ? 32767 : v < -32767 ? -32767

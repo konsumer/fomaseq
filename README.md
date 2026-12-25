@@ -8,8 +8,9 @@ from your own samples, a DX7, ten more synth engines, drum machines, and effects
 Try it in the browser, load sounds into it, and install it from Chrome or Edge:
 <https://konsumer.github.io/fomaseq/>
 
-> It has been tested in the emulator and with tests on a computer, not yet on an FM-1. How many voices the real chip
-> manages at once is not known: when a block takes too long, the oldest voices give way.
+> The chip's time is limited: the demo song, with all its effects, takes about 70 % of it. When the notes that start
+> would take more than there is, released and older ones are faded out first. `./fm1 flash --load` shows how busy a
+> connected FM-1 is.
 
 ## What is in it
 

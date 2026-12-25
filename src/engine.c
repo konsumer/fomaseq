@@ -76,13 +76,18 @@ static struct {
   uint32_t pend[4]; /* let go, but the pedal holds them */
 } down[TRACKS];
 
+static uint8_t fresh;         /* notes started: make_room() is due */
+static uint16_t took[TRACKS]; /* what each track's voices took this block, us */
 static void machine_on(int t, int note, int vel, int legato) {
   int m = song.track[t].machine;
   if (m == M_SAMPLER) {
+    fresh = 1;
     sampler_on(t, note, vel, legato);
   } else if (m == M_DX7) {
+    fresh = 1;
     dx7_on(t, note, vel, legato);
   } else if (IS_ENGINE(m)) {
+    fresh = 1;
     synths_on(t, note, vel, legato);
   } else if (IS_DRUMS(m)) {
     drums_on(t, note, vel);
@@ -381,31 +386,26 @@ static void clear_s(stereo_t *s) {
     s->l[i] = s->r[i] = 0;
   }
 }
-static void add_s(stereo_t *to, const stereo_t *x, int32_t g) { /* g: Q12 */
+HOT static void add_s(stereo_t *to, const stereo_t *x, int32_t g) { /* g: Q12 */
   if (!g) {
     return;
   }
+  if (g == 4096) { /* (most of them) */
+    UNROLL
+    for (int i = 0; i < CTL; i++) {
+      to->l[i] += x->l[i];
+      to->r[i] += x->r[i];
+    }
+    return;
+  }
+  UNROLL
   for (int i = 0; i < CTL; i++) {
     to->l[i] += (int32_t)(((int64_t)x->l[i] * g) >> 12);
     to->r[i] += (int32_t)(((int64_t)x->r[i] * g) >> 12);
   }
 }
 
-/* a strip's level and pan on x, moving in a line from where they were (no zipper noise); its meter */
-static void strip(int s, stereo_t *x, int level, int pan) {
-  /* Q15: a bus at 100 is as it is (127: +4 dB); a track is 7 dB under its machine's loudness, so that twelve fit */
-  int32_t g = level * level * (s < TRACKS ? 24000 : 53687) >> 14;
-  int32_t gl = pan > 64 ? g * (127 - pan) / 63 : g, gr = pan < 64 ? g * pan / 64 : g;
-  int32_t l = gain_l[s] * CTL, r = gain_r[s] * CTL, dl = gl - gain_l[s], dr = gr - gain_r[s], peak = 0;
-  for (int i = 0; i < CTL; i++) {
-    l += dl, r += dr;
-    x->l[i] = (int32_t)(((int64_t)x->l[i] * l) >> 20);
-    x->r[i] = (int32_t)(((int64_t)x->r[i] * r) >> 20);
-    int32_t a = x->l[i] < 0 ? -x->l[i] : x->l[i], b = x->r[i] < 0 ? -x->r[i] : x->r[i];
-    peak = a > peak ? a : peak;
-    peak = b > peak ? b : peak;
-  }
-  gain_l[s] = gl, gain_r[s] = gr;
+static void metered(int s, int32_t peak) { /* a strip's meter, and what ducking listens to */
   int32_t was = meter[s];
   was -= (was >> 7) + 1;
   peak = clampi(peak, 0, 65535);
@@ -415,46 +415,134 @@ static void strip(int s, stereo_t *x, int level, int pan) {
     fx_key[s] = peak;
   }
 }
+/* a strip's level and pan on x, moving in a line from where they were (no zipper noise); its meter */
+HOT static void strip(int s, stereo_t *x, const int32_t *mono, int level, int pan) {
+  /* Q15: a bus at 100 is as it is (127: +4 dB); a track is 7 dB under its machine's loudness, so that twelve fit */
+  int32_t g = level * level * (s < TRACKS ? 24000 : 53687) >> 14;
+  int32_t gl = pan > 64 ? g * (127 - pan) / 63 : g, gr = pan < 64 ? g * pan / 64 : g;
+  int32_t peak = 0;
+  const int32_t *xl = mono ? mono : x->l, *xr = mono ? mono : x->r;
+  if (gl == gain_l[s] && gr == gain_r[s]) { /* (as it nearly always is) */
+    UNROLL
+    for (int i = 0; i < CTL; i++) {
+      int32_t a = (int32_t)(((int64_t)xl[i] * gl) >> 15), b = (int32_t)(((int64_t)xr[i] * gr) >> 15);
+      x->l[i] = a, x->r[i] = b;
+      a = a < 0 ? -a : a, b = b < 0 ? -b : b;
+      a = a > b ? a : b;
+      peak = a > peak ? a : peak;
+    }
+  } else {
+    int32_t l = gain_l[s] * CTL, r = gain_r[s] * CTL, dl = gl - gain_l[s], dr = gr - gain_r[s];
+    for (int i = 0; i < CTL; i++) {
+      l += dl, r += dr;
+      int32_t a = (int32_t)(((int64_t)xl[i] * l) >> 20), b = (int32_t)(((int64_t)xr[i] * r) >> 20);
+      x->l[i] = a, x->r[i] = b;
+      a = a < 0 ? -a : a, b = b < 0 ? -b : b;
+      a = a > b ? a : b;
+      peak = a > peak ? a : peak;
+    }
+    gain_l[s] = gl, gain_r[s] = gr;
+  }
+  metered(s, peak);
+}
 
 static int32_t send_gain(int v) { return v * v * 1066 >> 12; } /* 0..127 -> Q12, 127: +0.2 dB */
 
-static void render(int32_t *out) {
+/* most of the time most tracks and busses are silent: what has nothing in it is not mixed, only what is awake */
+static uint8_t fed[BUSES + 1], late_fed[BUSES + 1];     /* something was added to it (else what's in it is old) */
+static void feed(int b, const stereo_t *x, int32_t g) { /* g: Q12 */
+  if (!g) {
+    return;
+  }
+  if (!fed[b]) {
+    clear_s(&bus_in[b]);
+    fed[b] = 1;
+  }
+  add_s(&bus_in[b], x, g);
+}
+static void feed_late(int b, const stereo_t *x, int32_t g) {
+  if (!g) {
+    return;
+  }
+  if (!late_fed[b]) {
+    clear_s(&late[b]);
+    late_fed[b] = 1;
+  }
+  add_s(&late[b], x, g);
+}
+
+HOT static void render(int32_t *out) {
   static uint16_t was_mute;
   static stereo_t x, fx;
+  static int32_t mono[CTL];
+  static uint8_t clean; /* 1: x and fx are all 0; 2: mono is */
   uint16_t off = (uint16_t)(song.mute | (song.solo ? ~song.solo : 0));
-  for (int b = 0; b < BUSES; b++) {
-    bus_in[b] = late[b];
-    clear_s(&late[b]);
+  for (int b = 0; b <= BUSES; b++) {
+    fed[b] = late_fed[b];
+    if (fed[b]) {
+      bus_in[b] = late[b];
+      late_fed[b] = 0;
+    }
   }
-  clear_s(&bus_in[MASTER]);
   for (int t = 0; t < TRACKS; t++) {
     const track_t *d = &song.track[t];
-    int32_t mono[CTL];
     if ((off & ~was_mute) >> t & 1) {
       all_off(t);
     }
-    clear_s(&x);
-    clear_s(&fx);
-    for (int i = 0; i < CTL; i++) {
-      mono[i] = 0;
+    if (!(clean & 1)) {
+      clear_s(&x);
+      clear_s(&fx);
     }
-    sampler_render(t, &x, &fx); /* (each notices a track that stopped being its own) */
-    dx7_render(t, &x);
-    synths_render(t, mono);
-    drums_render(t, mono);
-    for (int i = 0; i < CTL; i++) {
-      x.l[i] += mono[i];
-      x.r[i] += mono[i];
+    if (!(clean & 2)) {
+      for (int i = 0; i < CTL; i++) {
+        mono[i] = 0;
+      }
     }
-    strip(t, &x, off >> t & 1 ? 0 : d->level, d->pan);
-    add_s(&bus_in[d->out ? d->out - 1 : MASTER], &x, 4096);
+    clean = 3;
+    uint32_t from = micros();
+    int any = sampler_render(t, &x, &fx); /* (each notices a track that stopped being its own) */
+    any |= dx7_render(t, &x);
+    int one = synths_render(t, mono);
+    one |= drums_render(t, mono);
+    took[t] += (uint16_t)(micros() - from);
+    if (!(any | one)) {
+      metered(t, 0);
+      continue;
+    }
+    clean = 0;
+    if (one && !any) { /* (nothing in x: its strip writes it) */
+      strip(t, &x, mono, off >> t & 1 ? 0 : d->level, d->pan);
+    } else if (one) {
+      UNROLL
+      for (int i = 0; i < CTL; i++) {
+        x.l[i] += mono[i];
+        x.r[i] += mono[i];
+      }
+    }
+    if (any) {
+      strip(t, &x, 0, off >> t & 1 ? 0 : d->level, d->pan);
+    }
+    feed(d->out ? d->out - 1 : MASTER, &x, 4096);
     for (int b = 0; b < BUSES; b++) {
-      add_s(&bus_in[b], &x, send_gain(d->send[b]));
+      feed(b, &x, send_gain(d->send[b]));
     }
     if (d->machine == M_SAMPLER && !(off >> t & 1)) { /* effect1 and effect2: busses 1 and 2 */
+      int32_t f1 = 0, f2 = 0;
       for (int i = 0; i < CTL; i++) {
-        bus_in[0].l[i] += fx.l[i], bus_in[0].r[i] += fx.l[i];
-        bus_in[1].l[i] += fx.r[i], bus_in[1].r[i] += fx.r[i];
+        f1 |= fx.l[i], f2 |= fx.r[i];
+      }
+      for (int b = 0; b < 2; b++) {
+        if (b ? !f2 : !f1) {
+          continue;
+        }
+        if (!fed[b]) {
+          clear_s(&bus_in[b]);
+          fed[b] = 1;
+        }
+        const int32_t *f = b ? fx.r : fx.l;
+        for (int i = 0; i < CTL; i++) {
+          bus_in[b].l[i] += f[i], bus_in[b].r[i] += f[i];
+        }
       }
     }
   }
@@ -462,6 +550,16 @@ static void render(int32_t *out) {
   for (int b = 0; b <= BUSES; b++) {
     const bus_t *d = &song.bus[b];
     stereo_t *y = &bus_in[b];
+    if (!fed[b]) {
+      if (!fx_awake(b)) { /* nothing in, and no tail left */
+        metered(TRACKS + b, 0);
+        if (b == MASTER) {
+          clear_s(y);
+        }
+        continue;
+      }
+      clear_s(y);
+    }
     for (int i = 0; i < CTL; i++) { /* (a ring of busses that grows stops here) */
       y->l[i] = clampi(y->l[i], -262143, 262143);
       y->r[i] = clampi(y->r[i], -262143, 262143);
@@ -469,17 +567,23 @@ static void render(int32_t *out) {
     for (int s = 0; s < SLOTS; s++) {
       fx_run(b, s, y);
     }
-    strip(TRACKS + b, y, d->mute ? 0 : d->level, d->pan);
+    strip(TRACKS + b, y, 0, d->mute ? 0 : d->level, d->pan);
     if (b == MASTER) {
       break;
     }
     if (d->out <= BUSES && d->out != b + 1) {
       int to = d->out ? d->out - 1 : MASTER;
-      add_s(to > b ? &bus_in[to] : &late[to], y, 4096);
+      if (to > b) {
+        feed(to, y, 4096);
+      } else {
+        feed_late(to, y, 4096);
+      }
     }
     for (int to = 0; to < BUSES; to++) {
-      if (to != b) {
-        add_s(to > b ? &bus_in[to] : &late[to], y, send_gain(d->send[to]));
+      if (to > b) {
+        feed(to, y, send_gain(d->send[to]));
+      } else if (to < b) {
+        feed_late(to, y, send_gain(d->send[to]));
       }
     }
   }
@@ -502,29 +606,69 @@ static void render(int32_t *out) {
 }
 
 /* ---- too many voices for the time there is: the ones let go longest ago give way, then the oldest */
-static int budget = 32;
-static void govern(uint32_t load) { /* load: %, of the last block */
-  static uint8_t good;
-  int n = sampler_voices() + dx7_voices() + synths_voices();
-  voices_now = (uint8_t)n;
-  if (load > 84) {
-    budget = n - (load > 95 ? 2 : 1);
-    budget = budget < 2 ? 2 : budget;
-    good = 0;
-  } else if (load < 70 && ++good >= 12) {
-    budget += budget < 48;
-    good = 0;
+/* Voices make way for new ones before a block would come late, which clicks. What each track's voices take is measured
+ * as they play; when notes started, the time it would all take is added up, and what there is no time for is faded out,
+ * the released and the oldest first */
+static uint16_t cost[TRACKS]; /* a voice, for CTL frames: us, Q4 */
+static uint32_t rest;         /* all but the voices, for CTL frames: us, Q4: at its most of late */
+static uint8_t had[TRACKS], stolen;
+#define CTL_US16 (CTL * 22676u / 1000u * 16u) /* (how long they last, us, Q4) */
+static uint32_t cost_of(int t) {              /* one not heard yet: a guess on the safe side */
+  static uint8_t is[TRACKS];
+  int m = song.track[t].machine;
+  if (is[t] != m || !cost[t]) {
+    is[t] = (uint8_t)m;
+    cost[t] = m == M_SUPERSAW ? 1000 : m == M_DX7 ? 650
+                                                  : 450; /* (580: 5 % of the time) */
   }
-  for (; n > budget; n--) {
+  return cost[t];
+}
+static void make_room(void) {
+  uint8_t n[TRACKS] = {0};
+  sampler_voices(n);
+  dx7_voices(n);
+  synths_voices(n);
+  uint32_t all = 0, need = rest;
+  for (int t = 0; t < TRACKS; t++) {
+    all += n[t];
+    need += n[t] ? n[t] * cost_of(t) : 0;
+  }
+  while (need > CTL_US16 * 88u / 100u && all > 2) {
     uint32_t a = sampler_victim(), b = dx7_victim(), c = synths_victim();
-    if (a >= b && a >= c) {
-      sampler_steal();
-    } else if (b >= c) {
-      dx7_steal();
-    } else {
-      synths_steal();
+    if (!(a | b | c)) {
+      break;
     }
+    int t = a >= b && a >= c ? sampler_steal() : b >= c ? dx7_steal()
+                                                        : synths_steal();
+    uint32_t less = cost_of(t);
+    need = need > less ? need - less : 0;
+    n[t] -= n[t] > 0;
+    all--;
+    stolen += stolen < 255;
   }
+  for (int t = 0; t < TRACKS; t++) {
+    had[t] = n[t];
+  }
+  voices_now = (uint8_t)all;
+}
+static void measured(uint32_t us, uint32_t blocks) { /* after a block of that many times CTL */
+  for (int t = 0; t < TRACKS; t++) {
+    if (had[t]) {
+      uint32_t c = took[t] * 16u / (blocks * had[t]);
+      us -= took[t];
+      c = c > 4000 ? 4000 : c;
+      cost[t] = (uint16_t)(c > cost[t] ? (c + cost[t] + 1) / 2 : cost[t] - (cost[t] - c) / 16);
+    }
+    took[t] = 0;
+  }
+  us = us * 16u / blocks;
+  rest = us > rest ? us : rest - (rest - us) / 128;
+  make_room();
+}
+uint32_t app_stat(void) { /* (./fm1 flash --load) */
+  uint32_t v = (uint32_t)stolen << 8 | voices_now;
+  stolen = 0;
+  return v;
 }
 
 static void carry_out(void) {
@@ -553,7 +697,7 @@ static void carry_out(void) {
   }
 }
 
-void audio(int32_t *out, uint32_t frames) {
+HOT void audio(int32_t *out, uint32_t frames) {
   static uint8_t up;
   static uint32_t avg, peak; /* Q8 % */
   uint32_t t0 = micros();
@@ -588,6 +732,10 @@ void audio(int32_t *out, uint32_t frames) {
       advance();
       since += CTL;
     }
+    if (fresh) {
+      fresh = 0;
+      make_room();
+    }
     render(out + 2 * i);
   }
 #if FOMA_USB_AUDIO
@@ -602,5 +750,5 @@ void audio(int32_t *out, uint32_t frames) {
   peak = load > peak ? load : peak - (peak >> 9);
   cpu_load = (uint8_t)(avg >> 8 > 255 ? 255 : avg >> 8);
   cpu_peak = (uint8_t)(peak >> 8 > 255 ? 255 : peak >> 8);
-  govern(load >> 8);
+  measured(micros() - t0, frames / CTL);
 }

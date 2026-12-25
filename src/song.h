@@ -229,32 +229,33 @@ void sampler_release(int t);
 void sampler_kill(int t);
 void sampler_rebind(int t); /* its controllers have been reset */
 void sampler_cc(int t, int cc, int was, int now);
-void sampler_render(int t, stereo_t *out, stereo_t *fx);
-int sampler_voices(void);
-uint32_t sampler_victim(void); /* how much its best voice to lose is (0 none) */
-void sampler_steal(void);      /* and lose it */
+/* (these four: whether anything sounded; if not, they left out as it was) */
+int sampler_render(int t, stereo_t *out, stereo_t *fx);
+void sampler_voices(uint8_t *n); /* adds each track's to n[track] (but those that are fading out) */
+uint32_t sampler_victim(void);   /* how much its best voice to lose is (0 none) */
+int sampler_steal(void);         /* and lose it: fade it out. Its track */
 
 void dx7_on(int t, int note, int vel, int legato);
 void dx7_off(int t, int note);
 void dx7_release(int t);
 void dx7_kill(int t);
-void dx7_render(int t, stereo_t *out);
-int dx7_voices(void);
+int dx7_render(int t, stereo_t *out);
+void dx7_voices(uint8_t *n);
 uint32_t dx7_victim(void);
-void dx7_steal(void);
+int dx7_steal(void);
 
 void synths_on(int t, int note, int vel, int legato);
 void synths_off(int t, int note);
 void synths_release(int t);
 void synths_kill(int t);
-void synths_render(int t, int32_t *out);
-int synths_voices(void);
+int synths_render(int t, int32_t *out);
+void synths_voices(uint8_t *n);
 uint32_t synths_victim(void);
-void synths_steal(void);
+int synths_steal(void);
 
 void drums_on(int t, int note, int vel);
 void drums_kill(int t);
-void drums_render(int t, int32_t *out);
+int drums_render(int t, int32_t *out);
 
 /* ---- for the screen: machines and what they have */
 typedef struct {
@@ -319,6 +320,7 @@ extern const uint8_t FX_DEFAULT[FXS][4];
 extern const char *const DRIVE_NAME[];
 #define DRIVES 9
 void fx_run(int bus, int slot, stereo_t *x);
+int fx_awake(int bus);            /* 0: with nothing going in, nothing would come out */
 extern int32_t fx_key[TRACKS];    /* how loud each track is, Q15, for DUCK */
 int fx_memory(int bus, int slot); /* 0: it wants memory there is none left of */
 
@@ -348,7 +350,9 @@ void engine_note(int t, int note, int vel, uint32_t ticks);
 void engine_auto(int t, int id, int v7, uint32_t ticks);
 void seq_skip(int t, int note); /* just recorded, it sounds already: not again this once */
 
-static inline int32_t clampi(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi
-                                                                                              : v; }
-static inline int32_t mul15(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 15); }
+static inline __attribute__((always_inline)) int32_t clampi(int32_t v, int32_t lo, int32_t hi) { /* (one after the other: 2 cycles; as one ?: 25) */
+  v = v < hi ? v : hi;
+  return v > lo ? v : lo;
+}
+static inline __attribute__((always_inline)) int32_t mul15(int32_t a, int32_t b) { return (int32_t)(((int64_t)a * b) >> 15); }
 #endif
