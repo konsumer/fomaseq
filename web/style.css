@@ -362,3 +362,34 @@ pre {
 .console .err {
   color: var(--bad);
 }
+#tab-songs label {
+  display: block;
+  margin: 4px 0;
+}
+.setups {
+  list-style: none;
+  padding: 0 !important;
+}
+.setups li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.drop {
+  border: 1px dashed currentColor;
+  border-radius: 8px;
+  padding: 0.5rem 1rem 1rem;
+  margin: 0.5rem 0;
+  text-align: center;
+}
+.drop.over {
+  outline: 2px solid currentColor;
+}
+.pick {
+  display: inline-block;
+  margin: 0.25rem 0.5rem;
+}

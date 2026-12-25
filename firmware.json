@@ -1,10 +1,11 @@
 {
-  "name": "FOMA",
+  "name": "FOMASEQ",
   "version": "0.1",
-  "identity": "FM-1_95",
+  "identity": "FM-1_94",
   "options": {
     "usb_audio": true,
     "trs_midi": true,
     "midi_clock": true
-  }
+  },
+  "boards": ["fm1", "smk37"]
 }

@@ -23,8 +23,10 @@ run() {
   docker image inspect "$IMAGE" >/dev/null 2>&1 || docker pull --platform linux/amd64 "$IMAGE" || image
   TTY=""
   [ -t 0 ] && [ -t 1 ] && TTY="-it"
+  # the image has no git: the version (from the last v* tag) is read here
+  GITVER="$(git describe --tags --match 'v[0-9]*' --long 2>/dev/null || true)"
   # shellcheck disable=SC2086
-  docker run --rm --init $TTY --platform linux/amd64 -u "$(id -u):$(id -g)" -v "$PWD:/work" $PORTS "$IMAGE" "$@"
+  docker run --rm --init $TTY --platform linux/amd64 -u "$(id -u):$(id -g)" -v "$PWD:/work" -e GITVER="$GITVER" $PORTS "$IMAGE" "$@"
 }
 
 case "${1:-build}" in
@@ -35,7 +37,7 @@ case "${1:-build}" in
     ;;
   build) run python3 tools/build.py ;;
   dev) PORTS="-p $PORT:$PORT" run python3 tools/build.py --dev "$PORT" ;;
-  fmt) run sh -c 'clang-format -i src/*.c platform/*.c platform/*.h && npx -y prettier -w "web/*.{html,js,css}" "*.json" && ruff format tools' ;;
+  fmt) run sh -c 'clang-format -i src/*.c src/song.h src/dsp.h bank/*.c bank/*.h test/*.c test/*.h platform/*.c platform/*.h && npx -y prettier -w "web/*.{html,js,css}" "test/*.mjs" "*.json" && ruff format tools' ;;
   shell) run bash ;;
   image) image ;;
   flash)

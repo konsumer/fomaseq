@@ -6,6 +6,12 @@
                               firmware.wasm (the emulator) and firmware.fwsc (the FM-1 package)
   tools/build.py --dev PORT   the same, then serve build/web on PORT and rebuild on every change
 
+firmware.json "boards" (default ["fm1"]) adds "smk37": the M-Vave SMK-37 (same chip, its own panel and flash map;
+platform/hal/smk_input.h), one package per model name (SMK-37 Pro, SMK-37 Elite, MKE-P37), since M-Vave's updater
+only takes a unit's own model. "fm1bt" adds a second FM-1 package, NAME-bt-VERSION.fwsc: Bluetooth MIDI (the
+bluetooth option, platform/bt.c).
+--dev builds the FM-1 only.
+
 The FM-1 part is Dinghy's / Felucca's build (Leo Kuroshita, Hügelton Instruments; zvenson):
 the app, the update loader, the checks that keep a build from bricking the FM-1, the package.
 """
@@ -36,7 +42,6 @@ SITE = OUT / "web"
 sys.path.insert(0, str(ROOT / "tools"))
 import fm1pkg_make  # noqa: E402
 import lz4blk  # noqa: E402
-import mvpack  # noqa: E402
 
 TC = Path(os.environ.get("JIELI_TOOLCHAIN", "/opt/jieli/toolchain"))
 APP_XIP = 0x02000120  # app.bin offset 0 in the XIP map; the SPL jumps here
@@ -44,7 +49,7 @@ APP_SLOT = fm1pkg_make.APP_SLOT
 LOADER_LOAD = 0x01C0A800
 LOADER_NAME = b"usb_hid_ota.bin"  # the file name the SPL looks for
 CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
-INCLUDES = ["-Iplatform", "-Iplatform/hal", "-Iplatform/src", "-Iplatform/gen"]
+INCLUDES = ["-Iplatform", "-Iplatform/hal", "-Iplatform/src", "-Iplatform/gen", "-Ibank", "-Ibuild/gen", "-Ivendor/felucca-engines/src", "-Ivendor/felucca"]
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
 
@@ -80,44 +85,108 @@ def tc_all(*cmds):
     return list(ex.map(lambda c: tc(*c), cmds))
 
 
-# firmware.json "options": the platform's parts you can leave out (all in unless set false), as FOMA_* in fm1.h.
-# bluetooth (BLE MIDI) is off unless set true on "felucca" (platform/bt.c, the own stack), on unless set false on "mvave"
+# firmware.json "options": the platform's parts you can leave out (all in unless set false), as FOMA_* in fm1.h
 OPTIONS = {"usb_audio": "FOMA_USB_AUDIO", "trs_midi": "FOMA_TRS_MIDI", "midi_clock": "FOMA_MIDI_CLOCK", "bluetooth": "FOMA_BLUETOOTH"}
-# firmware.json "platform": what runs under your code on the FM-1
-#   felucca  Felucca's platform (the default): all source, Felucca's flash layout and updater, the USB rescue
-#   mvave    M-VAVE's FM1 SDK (platform/mvave, its binary library): Bluetooth, M-VAVE's layout and updater
-PLATFORMS = ("felucca", "mvave")
+OFF_BY_DEFAULT = {"bluetooth"}
+
+
+# the boards firmware.json "boards" can list. smk37: one target per model name (one keyboard, three names)
+SMK_MODELS = [("SMK-37 Pro", ""), ("SMK-37 Elite", "-elite"), ("MKE-P37", "-mke")]
+BOARDS = ("fm1", "fm1bt", "smk37")
+
+
+def targets(cfg):
+  """what to build: board, model name, identity, package names (build/, build/web/), output folders, -D flags"""
+  minor = cfg["product"][-1]
+  digits = cfg["identity"].split("_", 1)[1]
+  out = []
+  for board in cfg["boards"]:
+    if board == "fm1":
+      out.append(
+        dict(
+          board="fm1",
+          model="FM-1",
+          product=cfg["product"],
+          pkg=f"{cfg['file']}-{cfg['version']}.fwsc",
+          site="firmware.fwsc",
+          fw=FW,
+          ldr=LDR,
+          defines=cfg["defines"],
+        )
+      )
+      continue
+    if board == "fm1bt":
+      defines = [d if not d.startswith("-DFOMA_BLUETOOTH=") else "-DFOMA_BLUETOOTH=1" for d in cfg["defines"]]
+      out.append(
+        dict(
+          board="fm1",
+          model="FM-1 BT",
+          product=cfg["product"],
+          pkg=f"{cfg['file']}-bt-{cfg['version']}.fwsc",
+          site="firmware-bt.fwsc",
+          fw=OUT / "fm1bt",
+          ldr=OUT / "fm1bt" / "loader",
+          defines=defines,
+        )
+      )
+      continue
+    for model, suffix in SMK_MODELS:
+      stem = f"smk37{suffix}"
+      # no TRS MIDI in on the SMK-37 (its pin is a key-matrix row): the option is off there
+      defines = [d if not d.startswith("-DFOMA_TRS_MIDI=") else "-DFOMA_TRS_MIDI=0" for d in cfg["defines"]]
+      out.append(
+        dict(
+          board="smk37",
+          model=model,
+          product=f"{model}_{digits}{minor}",
+          pkg=f"{cfg['file']}-{stem}-{cfg['version']}.fwsc",
+          site=f"firmware-{stem}.fwsc",
+          fw=OUT / stem,
+          ldr=OUT / stem / "loader",
+          defines=[*defines, "-DFOMA_SMK37=1", f'-DSMK_MODEL="{model}"'],
+        )
+      )
+  return out
 
 
 def sources():
   return sorted(SRC.glob("**/*.c"))
 
 
+def git_version():
+  """the version from the last v* tag: 0.1.6 on the tag, 0.1.6-3 three commits after it; None without git or tags"""
+  d = os.environ.get("GITVER")  # ./fm1 reads it outside Docker (the image has no git)
+  if d is None:
+    try:
+      d = subprocess.run(["git", "describe", "--tags", "--match", "v[0-9]*", "--long"], cwd=ROOT, capture_output=True, text=True).stdout
+    except OSError:
+      return None
+  m = re.fullmatch(r"v(.+)-(\d+)-g[0-9a-f]+", d.strip())
+  if not m:
+    return None
+  return m[1] if m[2] == "0" else f"{m[1]}-{m[2]}"
+
+
 def config():
   c = json.loads((ROOT / "firmware.json").read_text())
+  c["version"] = git_version() or c.get("version", "")
   m = re.fullmatch(r"(\d+)\.(\d+)(\.\d+)?(-[A-Za-z0-9]+)?", c.get("version", ""))
   if not m:
-    raise BuildError('firmware.json: "version" must look like 0.1, 1.2.3 or 0.1-beta')
+    raise BuildError(f'version "{c["version"]}" (git tag or firmware.json) must look like 0.1, 1.2.3 or 0.1-beta')
   if not re.fullmatch(r"[A-Z0-9 _.+-]{1,16}", c.get("name", "")):
     raise BuildError('firmware.json: "name" must be 1..16 capitals, digits, spaces or _.+-')
-  c["platform"] = c.get("platform", "felucca")
-  if c["platform"] not in PLATFORMS:
-    raise BuildError(f'firmware.json: "platform" must be one of {", ".join(PLATFORMS)}')
-  if c["platform"] == "mvave":  # M-VAVE's updater takes FM-1_8 and six digits: the version's major and minor
-    c["product"] = f"FM-1_8{int(m[1]) % 1000:03d}{int(m[2]) % 1000:03d}"
-  else:
-    c["product"] = c["identity"] + m[2][-1]  # FM-1_95 + the minor version's last digit
-    if not re.fullmatch(r"FM-1_\d{3}", c["product"]):
-      raise BuildError('firmware.json: "identity" must be FM-1_ and two digits (the third is your minor version)')
+  c["product"] = c["identity"] + m[2][-1]  # FM-1_95 + the minor version's last digit
+  if not re.fullmatch(r"FM-1_\d{3}", c["product"]):
+    raise BuildError('firmware.json: "identity" must be FM-1_ and two digits (the third is your minor version)')
   c["file"] = re.sub(r"[^a-z0-9.-]+", "-", c["name"].lower()).strip("-") or "firmware"
   opts = c.get("options", {})
   bad = sorted(set(opts) - set(OPTIONS))
   if bad:
     raise BuildError(f"firmware.json: unknown option {', '.join(bad)} (there are: {', '.join(OPTIONS)})")
-  mv = c["platform"] == "mvave"
-  c["user_bytes"] = mvpack.USER_SIZE  # M-VAVE's layout (the SDK's flash API takes no other)
-  on = {k: bool(opts.get(k, mv if k == "bluetooth" else True)) for k in OPTIONS}
-  c["defines"] = [f"-D{OPTIONS[k]}={int(on[k])}" for k in OPTIONS] + [f"-DFOMA_MVAVE={int(mv)}"]
+  c["defines"] = [f"-D{OPTIONS[k]}={int(bool(opts.get(k, k not in OFF_BY_DEFAULT)))}" for k in OPTIONS]
+  c["boards"] = c.get("boards", ["fm1"])
+  if not c["boards"] or not set(c["boards"]) <= set(BOARDS) or len(set(c["boards"])) != len(c["boards"]):
+    raise BuildError(f'firmware.json: "boards" lists some of {", ".join(BOARDS)}, each once')
   return c
 
 
@@ -139,6 +208,7 @@ def build_wasm(cfg):
       *INCLUDES,
       f'-DAPP_NAME="{cfg["name"]}"',
       f'-DAPP_VER="{cfg["version"]}"',
+      f'-DFELUCCA_ID="{cfg["product"]}"',
       *cfg["defines"],
       "-Wl,--no-entry",
       "-Wl,-z,stack-size=1048576",
@@ -149,6 +219,26 @@ def build_wasm(cfg):
     ]
   )
   return (SITE / "firmware.wasm").stat().st_size
+
+
+def build_bank_wasm():
+  """the converter (bank/fsbank.c: SFZ, .wav, .syx, fomajam's kits -> the store's bank) for the page"""
+  run(
+    [
+      "clang",
+      "--target=wasm32",
+      "-O2",
+      "-nostdlib",
+      "-Wall",
+      "-Ibank",
+      "-Wl,--no-entry",
+      "-Wl,-z,stack-size=262144",
+      "-o",
+      rel(SITE / "fsbank.wasm"),
+      "bank/wasm.c",
+    ]
+  )
+  return (SITE / "fsbank.wasm").stat().st_size
 
 
 # ---- the update loader
@@ -183,12 +273,14 @@ def ldr_wrap(image):
   return ldr_head(crc16(body), 0x20, len(body), 0x41, LOADER_NAME) + body
 
 
-def build_loader():
+def build_loader(t):
+  LDR = t["ldr"]
   LDR.mkdir(parents=True, exist_ok=True)
   src = PLAT / "loader"
+  board = [d for d in t["defines"] if d.startswith(("-DFOMA_SMK37", "-DSMK_MODEL"))]  # (the FM-1's: none)
   tc_all(
     ("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
-    ("cc", *CFLAGS, *INCLUDES, "-c", src / "loader.c", "-o", LDR / "loader.o"),
+    ("cc", *CFLAGS, *INCLUDES, *board, "-c", src / "loader.c", "-o", LDR / "loader.o"),
   )
   elf = LDR / "loader.elf"
   tc("ld", "--gc-sections", "-e", "_start", "-T", src / "loader.ld", LDR / "crt0_ldr.o", LDR / "loader.o", "-o", elf)
@@ -207,9 +299,18 @@ def build_loader():
 # ---- the app
 
 
-def build_app(cfg):
+def build_app(cfg, t):
+  FW = t["fw"]
   FW.mkdir(parents=True, exist_ok=True)
-  flags = [*CFLAGS, *INCLUDES, f'-DAPP_NAME="{cfg["name"]}"', f'-DAPP_VER="{cfg["version"]}"', f'-DFELUCCA_ID="{cfg["product"]}"', *cfg["defines"]]
+  flags = [
+    *CFLAGS,
+    *t.get("includes", []),
+    *INCLUDES,
+    f'-DAPP_NAME="{cfg["name"]}"',
+    f'-DAPP_VER="{cfg["version"]}"',
+    f'-DFELUCCA_ID="{t["product"]}"',
+    *t["defines"],
+  ]
   objs, cmds = [], []
   for s in [PLAT / "crt0.S", PLAT / "hal/fm1_vec.S", PLAT / "hal/fm1_isr.S"]:
     objs.append(FW / (s.stem + ".o"))
@@ -219,8 +320,16 @@ def build_app(cfg):
     cmds.append(("cc", *flags, "-c", s, "-o", objs[-1]))
   tc_all(*cmds)
   elf = FW / "firmware.elf"
+  ld = PLAT / "app.ld"
+  slot = fm1pkg_make.BOARDS[t["board"]][1]
+  if slot != APP_SLOT:  # another board's app slot (SMK-37): the same script, its XIP length
+    txt = ld.read_text()
+    if txt.count(f"LENGTH = 0x{APP_SLOT:X}") != 1:
+      raise BuildError("app.ld: the XIP LENGTH line was not found")
+    ld = FW / "app.ld"
+    ld.write_text(txt.replace(f"LENGTH = 0x{APP_SLOT:X}", f"LENGTH = 0x{slot:X}"))
   try:
-    tc("ld", "--gc-sections", "-e", "_start", "-T", PLAT / "app.ld", *objs, "-o", elf)
+    tc("ld", "--gc-sections", "-e", "_start", "-T", ld, *objs, "-o", elf)
   except BuildError as e:
     raise BuildError(explain_link(str(e))) from None
   for sect in ("text.bin", "data.bin", "ramtext.bin"):
@@ -282,7 +391,7 @@ def explain_link(err):
   return "link failed:\n" + "\n".join(out) if out else err
 
 
-def check(img, syms, dis, rt):
+def check(img, syms, dis, rt, slot=APP_SLOT):
   errors, notes = [], []
   m = re.search(r"^([0-9a-f]+) .*\s_start$", syms, re.M)
   if not m or int(m.group(1), 16) != APP_XIP:
@@ -305,8 +414,8 @@ def check(img, syms, dis, rt):
       val = (int(v[0]) & 0xFFFFFFFF) if v[0] else int(v[1], 16) & 0xFFFFFFFF
       if 0xFFC00000 <= val < 0xFFD00000:
         errors.append(f"{fn}: a constant {val:#010x} lies in the chip ROM (a call there bricks the FM-1): change the arithmetic so it never appears")
-  if len(img) > APP_SLOT:
-    errors.append(f"image {len(img)} B exceeds the app slot ({APP_SLOT} B)")
+  if len(img) > slot:
+    errors.append(f"image {len(img)} B exceeds the app slot ({slot} B)")
 
   def sym(name):
     mm = re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M)
@@ -314,7 +423,7 @@ def check(img, syms, dis, rt):
 
   ram = sym("_bss_end") - 0x01C08000
   pool = sym("_pool_end") - 0x01C20000
-  notes.append(f"code {len(img) // 1024} of {APP_SLOT // 1024} KiB, RAM {ram // 1024} of 96 KiB, pool {pool // 1024} of 336 KiB")
+  notes.append(f"code {len(img) // 1024} of {slot // 1024} KiB, RAM {ram // 1024} of 96 KiB, pool {pool // 1024} of 336 KiB")
   if ram > 96 * 1024:
     errors.append(f"RAM (.data + .bss) {ram} B > 96 KiB: make big arrays POOL or const")
   if pool > 0x54000:
@@ -333,7 +442,7 @@ MMIO_CAST = re.compile(r"\(\s*(?:const\s+)?volatile\b[^()]*\*\s*\)(?!\s*&)")
 MMIO_ASM = re.compile(r"\b(?:__asm__|asm)\b(?!\s+volatile\s*\(\s*\"\"\s*:::\s*\"memory\"\s*\))")
 
 
-def mmio_check(files=None):
+def mmio_check():
   def strip(s):
     s = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), s, flags=re.S)
     return re.sub(r"//[^\n]*", "", s)
@@ -349,8 +458,7 @@ def mmio_check(files=None):
       break
     regs |= more
   errors = []
-  if files is None:
-    files = [*SRC.glob("**/*.[ch]"), *(PLAT / "src").glob("*.[ch]"), *(PLAT / "loader").glob("*.c"), PLAT / "fm1.c", PLAT / "common.c"]
+  files = [*SRC.glob("**/*.[ch]"), *(PLAT / "src").glob("*.[ch]"), *(PLAT / "loader").glob("*.c"), PLAT / "fm1.c", PLAT / "common.c"]
   for f in sorted(files):
     for no, ln in enumerate(strip(f.read_text()).splitlines(), 1):
       where = f"{f.relative_to(ROOT)}:{no}"
@@ -364,90 +472,19 @@ def mmio_check(files=None):
   return errors
 
 
-# ---- the app on M-VAVE's FM1 SDK (platform/mvave): its compiler flags, linker script and package (fm1_open's
-# sdk/Build.ps1 and Package.cs). The SDK side (sdk.c, board/) sees the SDK's headers, the foma side (port.c, src/)
-# foma's fm1.h: the two share bridge.h
-
-MV = PLAT / "mvave"
-MV_FLAGS = [
-  "-integrated-as", "-mcpu=r3", "-mfprev1", "-Wuninitialized", "-Wno-invalid-noreturn", "-fno-common", "-fno-lto",
-  "-fallow-pointer-null", "-fprefer-gnu-section", "-femulated-tls", "-Wno-shift-negative-value", "-Wframe-larger-than=2560",
-  "-fms-extensions", "-fno-unwind-tables", "-ffunction-sections", "-fdata-sections", "-mllvm", "-pi32v2-large-program=true",
-  "-D__GCC_PI32V2__", "-O2", "-fwrapv", "-fno-fast-math", "-ffp-contract=off", "-Wall", "-Wno-unused-function",
-]  # fmt: skip
-MV_SDK_INC = [f"-I{rel(MV / d)}" for d in ("sdk/include", "sdk/include/libc", "sdk/config", "board", ".")]
-MV_FOMA_INC = ["-Iplatform", "-Iplatform/src", "-Iplatform/gen", f"-I{rel(MV)}"]
-MV_KEEP = ["connectivity_wl82_bluetooth_start", "audio_app_bluetooth_open", "bt_get_local_name", "bt_get_mac_addr"]
-
-
-def build_mvave(cfg):
-  out = OUT / "mvave"
-  out.mkdir(parents=True, exist_ok=True)
-  common = [*MV_FLAGS, f'-DAPP_NAME="{cfg["name"]}"', f'-DAPP_VER="{cfg["version"]}"', *cfg["defines"]]
-  bid = cfg["product"].encode().ljust(32, b"\0")[:32]
-  (out / "build_identity.c").write_text(
-    '#include "layout.h"\n'
-    f"const struct fm1_firmware_layout fm1_layout = {{{cfg['user_bytes']}U,7U}};\n"
-    f"const unsigned char fm1_build_id[32] = {{{','.join(str(b) for b in bid)}}};\n"
-    f'const unsigned char fm1_update_identity[27] = "{cfg["product"]}";\n'
-  )
-  units = [(s, MV_SDK_INC) for s in (MV / "sdk.c", MV / "board/audio.c", MV / "board/device.c", MV / "board/panel.c", out / "build_identity.c")]
-  units += [(s, MV_FOMA_INC) for s in (MV / "port.c", *sources())]
-  objs, cmds = [], []
-  for i, (s, inc) in enumerate(units):
-    objs.append(out / f"{i}_{s.stem}.o")
-    cmds.append(("cc", *common, *inc, "-c", s, "-o", objs[-1]))
-  tc_all(*cmds)
-  ld = (MV / "sdk/config/linker.ld.in").read_text()
-  ld = ld.replace("@SBC_DECODER@", "sbc_decoder\n").replace("@ACL_TX_EXTRA@", " + 1024").replace("@ACL_RX_EXTRA@", " + 4096")
-  (out / "linker.ld").write_text(ld)
-  elf = out / "firmware.elf"
-  lib = MV / "sdk/lib"
-  try:
-    tc(
-      "ld", "-o", elf, *objs, "--sort-common", "--start-group", "--whole-archive", lib / "libfm1_engine.a", "--no-whole-archive",
-      lib / "libc.a", lib / "libcompiler_rt.a", "--end-group", "--gc-sections", "-T", out / "linker.ld", f"-Map={rel(out / 'firmware.map')}",
-      *[f"--undefined={k}" for k in MV_KEEP],
-    )  # fmt: skip
-  except BuildError as e:
-    raise BuildError(explain_link(str(e))) from None
-  parts = ("text", "data", "ram0_data", "cache_ram_data")
-  for p in parts:
-    (out / f"{p}.bin").unlink(missing_ok=True)
-  tc_all(*[("objcopy", "-O", "binary", "-j", f".{p}", elf, out / f"{p}.bin") for p in parts])
-  app = b"".join((out / f"{p}.bin").read_bytes() for p in parts if (out / f"{p}.bin").exists())
-
-  def size(sect):
-    m = re.search(r"^\s*\d+\s+\." + sect + r"\s+([0-9a-f]+)", tc("objdump", "-h", elf), re.MULTILINE)
-    return int(m.group(1), 16) if m else 0
-
-  try:
-    pkg, rep = mvpack.create(app, str(MV / "sdk/pack"), cfg["product"], cfg["user_bytes"])
-  except ValueError as e:
-    raise BuildError(str(e)) from None
-  ram = size("ram0_data") + size("ram0_bss")
-  notes = [f"M-VAVE SDK: image {len(app) // 1024} of {rep['room'] // 1024} KiB", f"RAM {ram // 1024} of 511 KiB (the rest is the SDK's heap)"]
-  return pkg, notes
-
-
-def build_fm1(cfg):
-  if cfg["platform"] == "mvave":
-    errors = mmio_check([*SRC.glob("**/*.[ch]")])
-    if errors:
-      raise BuildError("the FM-1 build is refused (it could crash or brick the FM-1):\n" + "\n".join("  " + e for e in errors))
-    pkg, notes = build_mvave(cfg)
-    (SITE / "firmware.fwsc").write_bytes(pkg)
-    (OUT / f"{cfg['file']}-{cfg['version']}.fwsc").write_bytes(pkg)
-    return notes
-  ota = build_loader()
-  img, syms, dis, rt = build_app(cfg)
-  errors, notes = check(img, syms, dis, rt)
+def build_fm1(cfg, t):
+  ota = build_loader(t)
+  img, syms, dis, rt = build_app(cfg, t)
+  errors, notes = check(img, syms, dis, rt, fm1pkg_make.BOARDS[t["board"]][1])
   errors += mmio_check()
   if errors:
-    raise BuildError("the FM-1 build is refused (it could crash or brick the FM-1):\n" + "\n".join("  " + e for e in errors))
-  pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY), ota, cfg["product"])
-  (SITE / "firmware.fwsc").write_bytes(pkg)
-  (OUT / f"{cfg['file']}-{cfg['version']}.fwsc").write_bytes(pkg)
+    raise BuildError(f"the {t['model']} build is refused (it could crash or brick the {t['model']}):\n" + "\n".join("  " + e for e in errors))
+  try:
+    pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY, t["board"]), ota, t["product"])
+  except SystemExit as e:
+    raise BuildError(str(e)) from None
+  (SITE / t["site"]).write_bytes(pkg)
+  (OUT / t["pkg"]).write_bytes(pkg)
   return notes
 
 
@@ -461,27 +498,40 @@ def build_site():
       shutil.copy(f, SITE / f.name)
 
 
-def build():
+def build(dev_mode=False):
   t0 = time.time()
-  info = {"id": str(time.time_ns()), "wasm": False, "fwsc": False, "log": ""}
+  info = {"id": str(time.time_ns()), "wasm": False, "fwsc": False, "log": "", "packages": {}}
   log = []
   try:
     cfg = config()
     info.update(name=cfg["name"], version=cfg["version"], identity=cfg["product"])
     build_site()
+    (OUT / "gen").mkdir(parents=True, exist_ok=True)
+    fe = OUT / "gen" / "fe_tables.h"  # the Felucca engines' tables (vendor/felucca-engines)
+    if not fe.exists():
+      run([sys.executable, "vendor/felucca-engines/tools/gen_engine_tables.py", rel(fe)])
     try:
       n = build_wasm(cfg)
       info["wasm"] = True
       log.append(f"emulator  build/web/firmware.wasm  {n // 1024} KiB")
+      log.append(f"converter build/web/fsbank.wasm  {build_bank_wasm() // 1024} KiB")
     except BuildError as e:
       log.append(f"emulator: compile failed\n{e}")
     if info["wasm"]:  # (a compile error is reported once)
-      try:
-        notes = build_fm1(cfg)
-        info["fwsc"] = True
-        log.append(f"FM-1      build/{cfg['file']}-{cfg['version']}.fwsc  identity {cfg['product']}  ({'; '.join(notes)})")
-      except BuildError as e:
-        log.append(f"FM-1: {e}")
+      ok = True
+      for t in targets(cfg):
+        if dev_mode and t["board"] != "fm1":
+          log.append(f"{t['model']:<12} skipped in dev (./fm1 build makes it)")
+          continue
+        try:
+          notes = build_fm1(cfg, t)
+          info["packages"][t["model"]] = t["site"]
+          log.append(f"{t['model']:<12} build/{t['pkg']}  identity {t['product']}  ({'; '.join(notes)})")
+        except BuildError as e:
+          ok = False
+          log.append(f"{t['model']}: {e}")
+          break  # (the same error for every model)
+      info["fwsc"] = ok and "FM-1" in info["packages"]
   except BuildError as e:
     log.append(str(e))
   info["ok"] = info["wasm"] and info["fwsc"]
@@ -506,12 +556,12 @@ class Quiet(SimpleHTTPRequestHandler):
 
 
 def snapshot():
-  files = [ROOT / "firmware.json", *SRC.rglob("*"), *PLAT.rglob("*"), *WEB.rglob("*")]
+  files = [ROOT / "firmware.json", *SRC.rglob("*"), *PLAT.rglob("*"), *WEB.rglob("*"), *(ROOT / "bank").rglob("*"), *(ROOT / "vendor").rglob("*")]
   return {str(f): f.stat().st_mtime for f in files if f.is_file()}
 
 
 def dev(port):
-  build()
+  build(True)
   httpd = ThreadingHTTPServer(("0.0.0.0", port), partial(Quiet, directory=str(SITE)))
   threading.Thread(target=httpd.serve_forever, daemon=True).start()
   print(f"\nemulator, installer and rescue: http://localhost:{port}  (rebuilds when you save; ctrl-c stops)\n")
@@ -523,7 +573,7 @@ def dev(port):
       if now != seen:
         seen = now
         print("\nchanged, rebuilding ...")
-        build()
+        build(True)
   except KeyboardInterrupt:
     pass
 

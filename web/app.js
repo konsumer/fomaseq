@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// The page: the emulator (firmware.wasm in worklet.js), the installer and the rescue (fm1ota.js).
+// The page: the emulator (firmware.wasm in worklet.js), the library (fsbank.js), songs (fm1share.js), the installer and the rescue (fm1ota.js).
 import { productOf, logicalImage } from './fm1pkg.js'
 import { Updater } from './fm1ota.js'
+import { info as shareInfo, readBlock, writeBlock, SONG, SAMPLES } from './fm1share.js'
+import { find, make, describe, unzip, STORE_MAX } from './fsbank.js'
+import { songMidi, midiSong } from './fm1song.js'
 
 const $ = (id) => document.getElementById(id)
 const DEV = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname)
@@ -40,7 +43,8 @@ async function pollBuild() {
   $('buildlog').hidden = b.ok || !DEV
   $('buildlog-title').textContent = b.wasm ? 'The emulator runs, but the FM-1 build failed' : 'Build failed'
   $('buildlog-text').textContent = b.log
-  $('pkginfo').textContent = b.fwsc ? `${b.name} ${b.version}, identity ${b.identity}` : 'The FM-1 package did not build (see the build log).'
+  const models = Object.keys(b.packages || {})
+  $('pkginfo').textContent = b.fwsc ? `${b.name} ${b.version}, identity ${b.identity}${models.length > 1 ? `. For: ${models.join(', ')} (it picks the one for the connected device)` : ''}` : 'The FM-1 package did not build (see the build log).'
   $('install').disabled = !b.fwsc || busy
   storeKey = `fm1-settings-${b.name}`
   if (b.wasm && !first) reload()
@@ -321,6 +325,28 @@ function saveStore(bytes) {
     localStorage.setItem(storeKey, btoa(String.fromCharCode(...bytes)))
   } catch {}
 }
+// the emulator's store (its samples): the data and its record, kept as the settings are
+const b64 = (bytes) => {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  return btoa(s)
+}
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+function loadFlash() {
+  try {
+    const s = JSON.parse(localStorage.getItem(storeKey.replace('settings', 'store')))
+    return s ? { data: unb64(s.data), record: unb64(s.record) } : null
+  } catch {
+    return null
+  }
+}
+function saveFlash(f) {
+  try {
+    localStorage.setItem(storeKey.replace('settings', 'store'), JSON.stringify({ data: b64(f.data), record: b64(f.record) }))
+  } catch {
+    say('the samples are too big to keep for the next visit (they stay until the page closes)', true)
+  }
+}
 
 function drawScreen(fb) {
   const d = img.data
@@ -340,6 +366,7 @@ function onFrame(m) {
   buttons.forEach((el, i) => el.classList.toggle('lit', !!(m.buttons & (1 << i))))
   for (const el of [...keys, ...buttons]) el.dataset.backlight = m.backlight || 0
   if (m.store) saveStore(m.store)
+  if (m.flash) saveFlash(m.flash)
   if (m.log) for (const l of m.log.replace(/\n$/, '').split('\n')) say(l)
   if (m.midi && midiOut) for (const p of m.midi) midiOut.send(midiBytes(p))
   const s = Math.floor(m.ms / 1000)
@@ -356,7 +383,7 @@ async function reload() {
   latched = keyMask = btnMask = 0
   syncKeys()
   syncButtons()
-  node.port.postMessage({ type: 'load', wasm, store: loadStore(), master }, [wasm])
+  node.port.postMessage({ type: 'load', wasm, store: loadStore(), flash: loadFlash(), master }, [wasm])
 }
 
 $('power').addEventListener('click', async () => {
@@ -370,6 +397,7 @@ $('power').addEventListener('click', async () => {
       const m = e.data
       if (m.type === 'frame') onFrame(m)
       else if (m.type === 'ready') say(`— ${build ? build.name + ' ' + build.version : 'firmware'} started —`)
+      else if (m.type === 'sysex') emuLink.push(m.data)
       else if (m.type === 'crash') say(`crashed: ${m.message} (the FM-1 would show its red crash screen and restart)`, true)
     }
     await audioCtx.resume()
@@ -384,6 +412,7 @@ $('reset').addEventListener('click', () => reload())
 $('wipe').addEventListener('click', () => {
   try {
     localStorage.removeItem(storeKey)
+    localStorage.removeItem(storeKey.replace('settings', 'store'))
   } catch {}
   reload()
 })
@@ -442,7 +471,7 @@ const TEXT = {
   denied: 'MIDI (SysEx) was not allowed. Allow MIDI in the site settings (address bar) and try again.',
   nomidi: 'This browser cannot talk to the FM-1. Use Chrome or Edge.',
   notfound: 'FM-1 not found. Check the USB cable (a data cable), close other apps that use MIDI, and try again.',
-  model: 'The connected device is not an FM-1.',
+  model: 'The package is for another device: ',
   lost: 'The USB connection was lost. Replug it and try again (an install resumes where it stopped).',
   noloader: 'The FM-1 in update mode was not found. Replug the USB cable and press the button again.',
   noreturn: 'The FM-1 did not come back. Switch it off and on.',
@@ -480,9 +509,12 @@ async function midiSysex() {
   }
 }
 
-async function ownPackage() {
-  const r = await fetch('firmware.fwsc', { cache: 'no-store' })
-  if (!r.ok) throw new Error(`firmware.fwsc: HTTP ${r.status}`)
+// this project's package for a model (the connected device's: FM-1, SMK-37 Pro, ...)
+async function ownPackage(model) {
+  const file = (build && build.packages && build.packages[model]) || (model === 'FM-1' ? 'firmware.fwsc' : null)
+  if (!file) throw new Error(`this firmware has no build for the ${model}`)
+  const r = await fetch(file, { cache: 'no-store' })
+  if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`)
   return new Uint8Array(await r.arrayBuffer())
 }
 
@@ -496,7 +528,11 @@ async function run(getPkg, { isStock = false, resumeOnly = false } = {}) {
   $('bar').value = 0
   setBusy(true)
   try {
-    const pkg = await getPkg()
+    const up = new Updater(await midiSysex(), log, [build?.name])
+    status('Looking for the FM-1')
+    const dev = await up.find()
+    if (dev) dev.link.close()
+    const pkg = await getPkg(dev ? dev.id.model.replace(/^ota-/i, '') : 'FM-1')
     const product = productOf(pkg)
     const image = logicalImage(pkg)
     const total = 74 + Math.ceil(image.length / 512)
@@ -507,14 +543,10 @@ async function run(getPkg, { isStock = false, resumeOnly = false } = {}) {
       if (k === 'write') $('bar').value = (100 * (74 + a)) / total
       if (k === 'done') $('bar').value = 100
     }
-    const up = new Updater(await midiSysex(), log)
-    status('Looking for the FM-1')
-    const ota = await up.find((id) => /^ota-/i.test(id.model))
-    if (ota) {
-      ota.link.close()
-      log('the FM-1 is in update mode: finishing the install')
+    if (dev && /^ota-/i.test(dev.id.model)) {
+      log(`the ${dev.id.model.slice(4)} is in update mode: finishing the install`)
       status(TEXT.write)
-      if (await up.resume(image, step)) {
+      if (await up.resume(image, step, product)) {
         $('bar').value = 100
         status(TEXT.done)
       } else status(TEXT.stopped)
@@ -547,7 +579,7 @@ $('otherfile').addEventListener('change', async (e) => {
     try {
       const raw = new Uint8Array(await f.arrayBuffer())
       const id = productOf(raw)
-      if (!/^FM-1_\d+$/.test(id)) throw new Error(`its identity is "${id}"`)
+      if (!/^(FM-1|SMK-37 Pro|SMK-37 Elite|MKE-P37)_\d+$/.test(id)) throw new Error(`its identity is "${id}"`)
       other = raw
       $('otherinfo').textContent = `${f.name}: identity ${id}${new TextDecoder('latin1').decode(raw).includes('FELUCCA-LOADER-1') ? '' : ' (not a Felucca-family package)'}`
     } catch (err) {
@@ -576,16 +608,446 @@ $('check').addEventListener('click', async () => {
   setBusy(true)
   $('checkinfo').textContent = 'Looking ...'
   try {
-    const up = new Updater(await midiSysex())
+    const up = new Updater(await midiSysex(), null, [build?.name])
     const dev = await up.find()
     if (!dev) $('checkinfo').textContent = TEXT.notfound
     else {
       dev.link.close()
       const t = dev.id.text
-      $('checkinfo').textContent = /^ota-/i.test(dev.id.model) ? `${t}: in update mode, an install is not finished (Rescue tab).` : t === 'FM-1_000' ? `${t}: in the USB rescue. Install a firmware.` : build && t === build.identity ? `${t}: runs this project (${build.name} ${build.version}).` : `${t} (on "${dev.name}")`
+      $('checkinfo').textContent = /^ota-/i.test(dev.id.model) ? `${t}: in update mode, an install is not finished (Rescue tab).` : /_000$/.test(t) ? `${t}: in the USB rescue. Install a firmware.` : build && t === build.identity ? `${t}: runs this project (${build.name} ${build.version}).` : `${t} (on "${dev.name}")`
     }
   } catch (e) {
     $('checkinfo').textContent = e.message
   }
   setBusy(false)
 })
+
+// ---------------------------------------------------------------- songs (fm1share.js)
+// the emulator as a link (fm1share.js): SysEx through the worklet, as the FM-1's over USB
+const emuLink = {
+  q: [],
+  waiter: null,
+  send(bytes) {
+    if (!node) return false
+    node.port.postMessage({ type: 'sysex', data: Uint8Array.from(bytes) })
+    return true
+  },
+  drain() {
+    this.q.length = 0
+  },
+  push(data) {
+    for (let s = 0; s < data.length;) {
+      const e = data.indexOf(0xf7, s)
+      if (e < 0) break
+      this.q.push(Array.from(data.subarray(s, e + 1)))
+      s = e + 1
+    }
+    if (this.waiter) this.waiter()
+  },
+  async read(ms) {
+    if (!this.q.length) {
+      let tm
+      await new Promise((r) => {
+        this.waiter = r
+        tm = setTimeout(r, ms)
+      })
+      clearTimeout(tm)
+      this.waiter = null
+    }
+    return this.q.shift() || null
+  }
+}
+
+const SONG_TEXT = {
+  off: 'The emulator is off: switch it on in the Emulator tab.',
+  none: 'It does not share its song: another firmware is on it.',
+  gone: 'It stopped answering. Check the cable and try again.',
+  big: 'The bank is too big for it: make it with fewer sounds.',
+  busy: 'It is playing: stop it, then load again.',
+  bad: 'It did not take it: not something this version knows.',
+  incomplete: 'Not all of it got there: try again.',
+  failed: 'It took it, but could not save it.',
+  unsaid: 'It did not say if it took it: look at its screen.'
+}
+// what a setup holds, named as fm1buddy names them: the song, the bank it had, folders of samples to make one from
+const app = () => (build ? build.name : 'FOMASEQ').toLowerCase().replace(/[^a-z0-9]/g, '-')
+const songFile = () => `${app()}.bin`
+const kitsFile = () => `${app()}-kits.bin`
+const KITS_DIR = 'kits'
+let setupsDir = null
+let songBytes = null // the file chosen
+let midiBytesIn = null
+let songBusy = false
+
+// the FM-1; the emulator instead with ?emu in the address (for trying it without one, and for tests)
+const songEmu = new URLSearchParams(location.search).has('emu')
+const songTarget = () => (songEmu ? 'emu' : 'fm1')
+if (songEmu) {
+  $('songdevname').textContent = 'The emulator'
+  $('songdevname').nextElementSibling.textContent = 'Switch it on in the Emulator tab. (Without ?emu in the address, this tab talks to the FM-1.)'
+}
+function songStatus(text, pct) {
+  $('songprogress').hidden = false
+  $('songstatus').textContent = text
+  if (pct !== undefined) $('songbar').value = pct
+}
+function songSetBusy(b) {
+  songBusy = b
+  for (const id of ['songcheck', 'songsave', 'songfolder', 'midisave', 'libmake', 'libemu', 'libfm1', 'libsave']) $(id).disabled = b
+  $('songload').disabled = b || !songBytes
+  $('midiload').disabled = b || !midiBytesIn
+  if (!b) libButtons()
+  for (const el of document.querySelectorAll('#setuplist button')) el.disabled = b
+}
+const bankText = (bank) => {
+  const b = bank && describe(bank)
+  if (!b || !(b.insts.length + b.voices.length)) return 'nothing'
+  const names = b.insts.map((k) => k.name).join(', ')
+  return [names, b.voices.length && `${b.voices.length} DX7 voices`].filter(Boolean).join(', ')
+}
+
+// the link to the one chosen: { link, close() }
+async function songLink(target = songTarget()) {
+  if (target === 'emu') {
+    if (!node) throw Object.assign(new Error('off'), { code: 'off' })
+    return { link: emuLink, close() {} }
+  }
+  const dev = await new Updater(await midiSysex(), null, [build?.name]).find()
+  if (!dev) throw Object.assign(new Error('notfound'), { code: 'notfound' })
+  return { link: dev.link, close: () => dev.link.close() }
+}
+
+async function songJob(fn, target) {
+  songSetBusy(true)
+  let l = null
+  try {
+    l = await songLink(target)
+    await fn(l.link)
+  } catch (e) {
+    songStatus(SONG_TEXT[e.code] || TEXT[e.code] || `Error: ${e.message}`)
+  }
+  if (l) l.close()
+  songSetBusy(false)
+}
+
+$('songcheck').addEventListener('click', () =>
+  songJob(async (link) => {
+    const i = await shareInfo(link)
+    if (!i) return ($('songdevinfo').textContent = SONG_TEXT.none)
+    const k = await shareInfo(link, SAMPLES)
+    const bank = k && k.size ? await readBlock(link, SAMPLES) : null
+    $('songdevinfo').textContent = `${i.name} ${i.version}: shares its song (${i.size} bytes)${k ? `, and its bank: ${bankText(bank)} (${Math.round(k.size / 1024)} of ${k.max / 1024} KiB)` : ''}.`
+  })
+)
+
+function download(name, bytes) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(new Blob([bytes]))
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
+async function writeFile(dir, name, data) {
+  const w = await (await dir.getFileHandle(name, { create: true })).createWritable()
+  await w.write(data)
+  await w.close()
+}
+
+$('songsave').addEventListener('click', () =>
+  songJob(async (link) => {
+    songStatus('Getting its song', 0)
+    const data = await readBlock(link, SONG, (d, t) => songStatus('Getting its song', (100 * d) / t))
+    const k = await shareInfo(link, SAMPLES)
+    const bank = k && k.size ? await readBlock(link, SAMPLES, (d, t) => songStatus('Getting its bank', (100 * d) / t)) : null
+    if (setupsDir) {
+      let n = 1
+      const names = new Set()
+      for await (const [name] of setupsDir.entries()) names.add(name)
+      while (names.has(`setup-${n}`)) n++
+      const dir = await setupsDir.getDirectoryHandle(`setup-${n}`, { create: true })
+      await writeFile(dir, songFile(), data)
+      if (bank) await writeFile(dir, kitsFile(), bank)
+      songStatus(`Saved as setup-${n}${bank ? ', with its bank' : ''} (rename the folder to the song's name if you like).`, 100)
+      await listSetups()
+    } else {
+      download(songFile(), data)
+      if (bank) download(kitsFile(), bank)
+      songStatus(`Saved as ${songFile()}${bank ? ` and ${kitsFile()}` : ''} (your downloads).`, 100)
+    }
+  })
+)
+
+// a folder's files, and those of the folders in it, as fsbank.js wants them
+async function filesIn(dir, at = '', files = new Map()) {
+  for await (const [name, h] of dir.entries()) {
+    if (h.kind === 'directory') await filesIn(h, `${at}${name}/`, files)
+    else files.set(at + name, await h.getFile())
+  }
+  return files
+}
+
+// a setup to it: its bank first (made from kits/, else as it was kept), then its song
+async function loadSetup(link, { song, bank, kitsDir }) {
+  if (kitsDir) {
+    songStatus('Making the bank', 0)
+    const files = await filesIn(kitsDir)
+    const i = await shareInfo(link, SAMPLES)
+    bank = (await make(files, find(files), { capacity: i ? i.max : STORE_MAX, onProgress: (d, t) => songStatus('Making the bank', (100 * d) / t) })).bank
+  }
+  if (bank) {
+    songStatus(`Loading the bank: ${bankText(bank)}`, 0)
+    await writeBlock(link, SAMPLES, bank, (d, t) => songStatus(`Loading the bank: ${bankText(bank)}`, (100 * d) / t))
+  }
+  if (song) {
+    songStatus('Loading the song', 0)
+    await writeBlock(link, SONG, song, (d, t) => songStatus('Loading the song', (100 * d) / t))
+  }
+  songStatus(`Loaded${bank ? `, with ${bankText(bank)}` : ''}: it is saved on it.`, 100)
+}
+
+// a button whose first click only asks "Sure?"
+function sureButton(label, sure, fn) {
+  const b = document.createElement('button')
+  b.textContent = label
+  b.addEventListener('click', () => {
+    if (b.dataset.sure !== '1') {
+      b.dataset.sure = '1'
+      b.textContent = sure
+      return
+    }
+    b.dataset.sure = ''
+    b.textContent = label
+    songJob(fn)
+  })
+  return b
+}
+
+const fileBytes = async (h) => new Uint8Array(await (await h.getFile()).arrayBuffer())
+
+async function listSetups() {
+  const ul = $('setuplist')
+  ul.textContent = ''
+  if (!setupsDir) return
+  const rows = []
+  for await (const [name, h] of setupsDir.entries()) {
+    if (h.kind !== 'directory') continue
+    const r = { name, song: null, bank: null, kitsDir: null }
+    for await (const [n, f] of h.entries()) {
+      if (n === songFile() && f.kind === 'file') r.song = f
+      else if (n === kitsFile() && f.kind === 'file') r.bank = f
+      else if (n === KITS_DIR && f.kind === 'directory') r.kitsDir = f
+    }
+    if (r.song || r.bank || r.kitsDir) rows.push(r)
+  }
+  rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  for (const r of rows) {
+    const li = document.createElement('li')
+    const span = document.createElement('span')
+    span.textContent = r.name
+    const has = [r.song && 'song', r.kitsDir ? 'samples' : r.bank && 'bank'].filter(Boolean).join(', ')
+    const dim = document.createElement('span')
+    dim.className = 'dim'
+    dim.textContent = ` ${has}`
+    span.append(dim)
+    const exp = document.createElement('button')
+    exp.textContent = 'MIDI'
+    exp.title = 'its timeline as a MIDI file in its folder'
+    exp.hidden = !r.song
+    exp.addEventListener('click', () => exportSetup(r))
+    li.append(
+      span,
+      exp,
+      sureButton('Load', 'Sure? It replaces what it has', async (link) => loadSetup(link, { song: r.song && (await fileBytes(r.song)), bank: !r.kitsDir && r.bank && (await fileBytes(r.bank)), kitsDir: r.kitsDir }))
+    )
+    ul.append(li)
+  }
+  if (!rows.length) ul.innerHTML = `<li class="dim">No setups in this folder yet.</li>`
+  songSetBusy(songBusy)
+}
+
+// for a DAW: a setup's timeline as a MIDI file
+async function exportSetup(r) {
+  try {
+    await writeFile(await setupsDir.getDirectoryHandle(r.name), `${app()}.mid`, songMidi(await fileBytes(r.song)))
+    songStatus(`${r.name}: its timeline is in ${app()}.mid.`, 100)
+  } catch (e) {
+    songStatus(`Error: ${e.message}`)
+  }
+}
+
+if (!window.showDirectoryPicker) {
+  $('songfolder').hidden = true
+  $('songsaveinfo').textContent = 'Save keeps its song and bank as files (this browser cannot open folders: Chrome or Edge can).'
+}
+$('songfolder').addEventListener('click', async () => {
+  try {
+    setupsDir = await showDirectoryPicker({ id: 'setups', mode: 'readwrite' })
+    $('songfolder').textContent = `Folder: ${setupsDir.name}`
+    await listSetups()
+  } catch {}
+})
+const songLoad = sureButton('Load it', 'Sure? It replaces the song on it', async (link) => loadSetup(link, { song: songBytes }))
+songLoad.id = 'songload'
+$('songloadslot').append(songLoad)
+$('songfile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]
+  songBytes = f ? new Uint8Array(await f.arrayBuffer()) : null
+  songSetBusy(songBusy)
+})
+
+// ---------------------------------------------------------------- MIDI files (fm1song.js)
+const midiLoad = sureButton('Load it', 'Sure? It replaces the timeline on it', async (link) => {
+  songStatus('Getting its song', 0)
+  const was = await readBlock(link, SONG, (d, t) => songStatus('Getting its song', (50 * d) / t))
+  const m = midiSong(was, midiBytesIn)
+  await writeBlock(link, SONG, m.song, (d, t) => songStatus('Loading the song', 50 + (50 * d) / t))
+  songStatus(`Loaded ${m.notes} notes on ${m.tracks} tracks.${m.left ? ` ${m.left} did not fit (or had no track).` : ''}`, 100)
+})
+midiLoad.id = 'midiload'
+$('midiloadslot').append(midiLoad)
+$('midifile').addEventListener('change', async (e) => {
+  const f = e.target.files[0]
+  midiBytesIn = f ? new Uint8Array(await f.arrayBuffer()) : null
+  songSetBusy(songBusy)
+})
+$('midisave').addEventListener('click', () =>
+  songJob(async (link) => {
+    download(`${app()}.mid`, songMidi(await readBlock(link, SONG, (d, t) => songStatus('Getting its song', (100 * d) / t))))
+    songStatus(`Saved as ${app()}.mid (your downloads).`, 100)
+  })
+)
+
+// ---------------------------------------------------------------- the library (fsbank.js)
+const libFiles = new Map() // path -> File
+const libOff = new Set() // what is not ticked
+let libBank = null
+function libStatus(text, pct) {
+  $('libprogress').hidden = false
+  $('libstatus').textContent = text
+  if (pct !== undefined) $('libbar').value = pct
+}
+const libChosen = () => find(libFiles).filter((f) => f.kind !== 'bank' && !libOff.has(f.path))
+function libButtons() {
+  $('libmake').disabled = songBusy || !libChosen().length
+  for (const id of ['libemu', 'libfm1', 'libsave']) $(id).disabled = songBusy || !libBank
+}
+function libTake(bank, text) {
+  libBank = bank
+  $('libinfo').textContent = bank ? `${Math.ceil(bank.length / 1024)} KiB: ${bankText(bank)}. ${text}` : ''
+  $('liblogbox').hidden = true
+  libButtons()
+}
+const LIB_KIND = { sfz: 'SFZ', folder: 'samples', syx: 'DX7', bank: 'bank' }
+function libList() {
+  const ul = $('liblist')
+  ul.textContent = ''
+  for (const f of find(libFiles)) {
+    const li = document.createElement('li')
+    const label = document.createElement('label')
+    const dim = document.createElement('span')
+    dim.className = 'dim'
+    dim.textContent = ` ${LIB_KIND[f.kind]} · ${f.path}`
+    if (f.kind === 'bank') {
+      const b = document.createElement('button')
+      b.textContent = 'Use it'
+      b.addEventListener('click', async () => {
+        const bytes = new Uint8Array(await libFiles.get(f.path).arrayBuffer())
+        if (describe(bytes)) libTake(bytes, `(${f.name})`)
+        else libStatus(`${f.name} is not a bank.`)
+      })
+      label.append(f.name, dim)
+      li.append(label, b)
+    } else {
+      const box = document.createElement('input')
+      box.type = 'checkbox'
+      box.checked = !libOff.has(f.path)
+      box.addEventListener('change', () => {
+        if (box.checked) libOff.delete(f.path)
+        else libOff.add(f.path)
+        libButtons()
+      })
+      label.append(box, ` ${f.name}`, dim)
+      li.append(label)
+    }
+    ul.append(li)
+  }
+  $('libclear').hidden = !libFiles.size
+  libButtons()
+}
+async function libAdd(list) {
+  for (const [path, file] of list) {
+    if (/\.zip$/i.test(path)) {
+      libStatus(`Opening ${path}`)
+      try {
+        for (const [p, f] of await unzip(file)) libFiles.set(`${path.replace(/\.zip$/i, '')}/${p}`, f)
+        $('libprogress').hidden = true
+      } catch (e) {
+        libStatus(`${path}: ${e.message}`)
+      }
+    } else libFiles.set(path, file)
+  }
+  libList()
+}
+for (const id of ['libfolder', 'libfiles']) {
+  $(id).addEventListener('change', async (e) => {
+    await libAdd([...e.target.files].map((f) => [f.webkitRelativePath || f.name, f]))
+    e.target.value = ''
+  })
+}
+// dropped folders come as entries: walked through
+async function entryFiles(entry, at = '') {
+  if (entry.isFile) return [[at + entry.name, await new Promise((ok, no) => entry.file(ok, no))]]
+  const reader = entry.createReader()
+  const out = []
+  for (;;) {
+    const some = await new Promise((ok, no) => reader.readEntries(ok, no))
+    if (!some.length) return out
+    for (const e of some) out.push(...(await entryFiles(e, `${at}${entry.name}/`)))
+  }
+}
+$('libdrop').addEventListener('dragover', (e) => {
+  e.preventDefault()
+  $('libdrop').classList.add('over')
+})
+$('libdrop').addEventListener('dragleave', () => $('libdrop').classList.remove('over'))
+$('libdrop').addEventListener('drop', async (e) => {
+  e.preventDefault()
+  $('libdrop').classList.remove('over')
+  const entries = [...e.dataTransfer.items].map((i) => i.webkitGetAsEntry()).filter(Boolean)
+  for (const entry of entries) await libAdd(await entryFiles(entry))
+})
+$('libclear').addEventListener('click', () => {
+  libFiles.clear()
+  libOff.clear()
+  libList()
+})
+$('libmake').addEventListener('click', async () => {
+  songSetBusy(true)
+  try {
+    const m = await make(libFiles, libChosen(), { rate: Number($('librate').value), stereo: $('libstereo').checked, onProgress: (d, t) => libStatus('Making the bank', (100 * d) / t) })
+    libTake(m.bank, `At ${(m.rate / 1000).toFixed(1)} kHz${m.cuts ? `, ${m.cuts} samples made shorter` : ''}.`)
+    $('liblogbox').hidden = !m.log.length
+    $('liblog').textContent = m.log.join('\n')
+    libStatus('Made.', 100)
+  } catch (e) {
+    libStatus(`Error: ${e.message}`)
+  }
+  songSetBusy(false)
+})
+const libLoad = (target) => () =>
+  songJob(async (link) => {
+    const i = await shareInfo(link, SAMPLES)
+    if (!i) return libStatus(SONG_TEXT.none)
+    try {
+      await writeBlock(link, SAMPLES, libBank, (d, t) => libStatus('Loading the bank', (100 * d) / t))
+      libStatus('Loaded: choose SAMPLER (or DX7) on a track, and the sound with PROG.', 100)
+    } catch (e) {
+      libStatus(SONG_TEXT[e.code] || e.message)
+    }
+  }, target)
+$('libemu').addEventListener('click', libLoad('emu'))
+$('libfm1').addEventListener('click', libLoad('fm1'))
+$('libsave').addEventListener('click', () => download(kitsFile(), libBank))
+
+songSetBusy(false)

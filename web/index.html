@@ -15,12 +15,14 @@
       </div>
       <nav>
         <a href="#emulator" data-tab="emulator">Emulator</a>
+        <a href="#library" data-tab="library">Library</a>
+        <a href="#songs" data-tab="songs">Songs</a>
         <a href="#install" data-tab="install">Install</a>
         <a href="#rescue" data-tab="rescue">Rescue</a>
       </nav>
       <div class="end">
         <button id="buildstate" class="badge" hidden></button>
-        <a class="source" href="https://github.com/konsumer/foma" target="_blank" rel="noopener">Source</a>
+        <a class="source" href="https://github.com/konsumer/fomaseq" target="_blank" rel="noopener">Source</a>
       </div>
     </header>
 
@@ -41,7 +43,7 @@
         </div>
         <div class="toolbar">
           <button id="reset">Restart</button>
-          <button id="wipe">Forget settings</button>
+          <button id="wipe">Forget song and sounds</button>
           <label
             >MIDI in
             <select id="midiin">
@@ -59,6 +61,89 @@
         <pre id="console" class="console" aria-live="polite"></pre>
       </section>
 
+      <!-- ---------------------------------------------------------------- library -->
+      <section id="tab-library" class="tab" hidden>
+        <h1>Library</h1>
+        <p>fomaseq has no samples of its own: load yours. Everything chosen here goes into one bank, which the SAMPLER and the DX7 play from (it replaces the bank that was there).</p>
+        <div class="card">
+          <h2>1. Your sounds</h2>
+          <p class="dim">SFZ instruments (a folder or a .zip, with their samples), folders of .wav, .flac, .ogg or .mp3 files, DX7 banks and voices (.syx), and banks saved before (.bin). They stay on this computer.</p>
+          <div id="libdrop" class="drop">
+            <p>Drop files or folders here, or</p>
+            <label class="pick">Choose a folder <input type="file" id="libfolder" webkitdirectory multiple /></label>
+            <label class="pick">Choose files <input type="file" id="libfiles" multiple accept=".sfz,.zip,.syx,.wav,.flac,.ogg,.mp3,.m4a,.opus,.bin" /></label>
+          </div>
+          <ul id="liblist" class="setups"></ul>
+          <button id="libclear" hidden>Clear the list</button>
+        </div>
+        <div class="card">
+          <h2>2. The bank</h2>
+          <p class="dim">There is room for 264 KiB on the FM-1: about 24 seconds at 22 kHz, more at a lower rate. When it is too much, all of it gets a lower rate, then the long samples get shorter. Samples that loop only keep what is needed.</p>
+          <p>
+            <label
+              >At most
+              <select id="librate">
+                <option value="44100">44.1 kHz</option>
+                <option value="32000" selected>32 kHz</option>
+                <option value="22050">22 kHz</option>
+                <option value="16000">16 kHz</option>
+                <option value="11025">11 kHz</option>
+              </select></label
+            >
+            <label><input type="checkbox" id="libstereo" /> stereo samples in stereo (twice the room)</label>
+          </p>
+          <button id="libmake" class="primary" disabled>Make the bank</button>
+          <p id="libinfo" class="dim"></p>
+          <details id="liblogbox" hidden>
+            <summary class="dim">What it left out</summary>
+            <pre id="liblog"></pre>
+          </details>
+        </div>
+        <div class="card">
+          <h2>3. Load it</h2>
+          <p>
+            <button id="libemu" disabled>Into the emulator</button>
+            <button id="libfm1" disabled>Into the FM-1</button>
+            <button id="libsave" disabled>Save as a file</button>
+          </p>
+          <p class="dim">The file is named as a setup's (<code>fomaseq-kits.bin</code>): put it in a setup's folder, next to its song, and <a href="https://github.com/konsumer/fm1buddy" target="_blank" rel="noopener">fm1buddy</a> loads both.</p>
+        </div>
+        <div class="progress" id="libprogress" hidden>
+          <progress id="libbar" max="100" value="0"></progress>
+          <p id="libstatus"></p>
+        </div>
+      </section>
+
+      <!-- ---------------------------------------------------------------- songs -->
+      <section id="tab-songs" class="tab" hidden>
+        <h1>Songs</h1>
+        <p>Keep a setup for each song you play, and load it before you play it: the song (the timeline, the sounds, the effects and the settings, everything <strong>SAVE</strong> keeps) and the bank of samples it plays. The same way <a href="https://github.com/konsumer/fm1buddy" target="_blank" rel="noopener">fm1buddy</a> does it without a computer.</p>
+        <div class="card">
+          <h2 id="songdevname">The FM-1</h2>
+          <p class="dim">Connect it to this computer with a USB data cable, and use Chrome or Edge.</p>
+          <p><button id="songcheck">Check</button></p>
+          <p id="songdevinfo" class="dim"></p>
+        </div>
+        <div class="card">
+          <h2>Setups</h2>
+          <p class="dim">A setup is a folder: <code>fomaseq.bin</code> (the song), and its bank as it was saved (<code>fomaseq-kits.bin</code>), or a <code>kits/</code> folder with a folder of <code>.wav</code> files for each instrument. fm1buddy keeps them on its SD card the same way (<code>/setups</code>): choose that folder on the card, or any folder. <strong>MIDI</strong> writes a setup's timeline as a MIDI file next to it, for a DAW.</p>
+          <p><button id="songfolder">Choose a folder</button> <button id="songsave" class="primary">Save</button></p>
+          <p id="songsaveinfo" class="dim">Save keeps its song and bank as a new setup in the folder (or as files, when no folder is chosen).</p>
+          <ul id="setuplist" class="setups"></ul>
+          <p>Or a song's file: <input type="file" id="songfile" accept=".bin" /> <span id="songloadslot"></span></p>
+        </div>
+        <div class="card">
+          <h2>MIDI files</h2>
+          <p class="dim">A MIDI file becomes the song's timeline: its parts go to the tracks in order (channel 10 to the drum machines), what repeats becomes one clip. The sounds, effects and settings on it stay.</p>
+          <p><input type="file" id="midifile" accept=".mid,.midi" /> <span id="midiloadslot"></span></p>
+          <p><button id="midisave">Save its song as a MIDI file</button></p>
+        </div>
+        <div class="progress" id="songprogress" hidden>
+          <progress id="songbar" max="100" value="0"></progress>
+          <p id="songstatus"></p>
+        </div>
+      </section>
+
       <!-- ---------------------------------------------------------------- install -->
       <section id="tab-install" class="tab" hidden>
         <h1>Install on the FM-1</h1>
@@ -70,7 +155,7 @@
         </div>
         <div class="card">
           <h2>Another firmware file</h2>
-          <p class="dim">Any FM-1 package (<code>.fwsc</code>) from this family: Felucca, SLOOP, Dinghy, X0X, ...</p>
+          <p class="dim">Any FM-1 or M-Vave SMK-37 package (<code>.fwsc</code>) from this family: Felucca, SLOOP, Dinghy, X0X, ...</p>
           <input type="file" id="otherfile" accept=".fwsc" />
           <p id="otherinfo" class="dim"></p>
           <button id="installother" disabled>Install this file</button>
