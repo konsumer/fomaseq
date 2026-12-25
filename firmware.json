@@ -1,6 +1,6 @@
 {
   "name": "FOMASEQ",
-  "version": "0.1",
+  "version": "0.2",
   "identity": "FM-1_94",
   "options": {
     "usb_audio": true,
