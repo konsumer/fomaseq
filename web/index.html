@@ -15,7 +15,7 @@
       </div>
       <nav>
         <a href="#emulator" data-tab="emulator">Emulator</a>
-        <a href="#library" data-tab="library">Library</a>
+        <a href="#manager" data-tab="manager">Manager</a>
         <a href="#songs" data-tab="songs">Songs</a>
         <a href="#install" data-tab="install">Install</a>
         <a href="#rescue" data-tab="rescue">Rescue</a>
@@ -61,56 +61,109 @@
         <pre id="console" class="console" aria-live="polite"></pre>
       </section>
 
-      <!-- ---------------------------------------------------------------- library -->
-      <section id="tab-library" class="tab" hidden>
-        <h1>Library</h1>
-        <p>fomaseq has no samples of its own: load yours. Everything chosen here goes into one bank, which the SAMPLER and the DX7 play from (it replaces the bank that was there).</p>
+      <!-- ---------------------------------------------------------------- manager -->
+      <section id="tab-manager" class="tab" hidden>
+        <h1>Manager</h1>
+        <p>Your sounds on the FM-1: SFZ instruments, samples, drum kits and DX7 voices. Read what is on it, change it here, then write it back. Nothing on it changes before that.</p>
         <div class="card">
-          <h2>1. Your sounds</h2>
-          <p class="dim">SFZ instruments (a folder or a .zip, with their samples), folders of .wav, .flac, .ogg or .mp3 files, DX7 banks and voices (.syx), and banks saved before (.bin). They stay on this computer.</p>
-          <div id="libdrop" class="drop">
-            <p>Drop files or folders here, or</p>
-            <label class="pick">Choose a folder <input type="file" id="libfolder" webkitdirectory multiple /></label>
-            <label class="pick">Choose files <input type="file" id="libfiles" multiple accept=".sfz,.zip,.syx,.wav,.flac,.ogg,.mp3,.m4a,.opus,.bin" /></label>
-          </div>
-          <ul id="liblist" class="setups"></ul>
-          <button id="libclear" hidden>Clear the list</button>
+          <p>
+            <button id="manreadfm1" class="primary">Read the FM-1</button>
+            <button id="manreademu">Read the emulator</button>
+            <button id="manwritefm1">Write to the FM-1</button>
+            <button id="manwriteemu">Write to the emulator</button>
+          </p>
+          <p id="manfrom" class="dim"></p>
+          <meter id="manroom" min="0" aria-label="Room used"></meter>
+          <p id="manused" class="small"></p>
+        </div>
+        <div class="progress" id="manprogress" hidden>
+          <progress id="manbar" max="100" value="0"></progress>
+          <p id="manstatus" role="status"></p>
         </div>
         <div class="card">
-          <h2>2. The bank</h2>
-          <p class="dim">There is room for 264 KiB on the FM-1: about 24 seconds at 22 kHz, more at a lower rate. When it is too much, all of it gets a lower rate, then the long samples get shorter. Samples that loop only keep what is needed.</p>
-          <p>
-            <label
-              >At most
-              <select id="librate">
-                <option value="44100">44.1 kHz</option>
-                <option value="32000" selected>32 kHz</option>
-                <option value="22050">22 kHz</option>
-                <option value="16000">16 kHz</option>
-                <option value="11025">11 kHz</option>
-              </select></label
-            >
-            <label><input type="checkbox" id="libstereo" /> stereo samples in stereo (twice the room)</label>
-          </p>
-          <button id="libmake" class="primary" disabled>Make the bank</button>
-          <p id="libinfo" class="dim"></p>
-          <details id="liblogbox" hidden>
+          <h2>Add</h2>
+          <p class="dim">SFZ instruments (a .zip or a folder, with their samples), folders of .wav, .flac, .ogg or .mp3 files, DX7 banks and voices (.syx), and banks saved before (.bin).</p>
+          <div id="mandrop" class="drop">
+            <p>Drop files or folders here, or</p>
+            <label class="pick">Choose files <input type="file" id="manpick" multiple accept=".sfz,.zip,.syx,.wav,.flac,.ogg,.mp3,.m4a,.opus,.bin" /></label>
+            <label class="pick">Choose a folder <input type="file" id="manfolder" webkitdirectory multiple /></label>
+          </div>
+          <div id="manaddbox" hidden>
+            <ul id="manfiles" class="setups"></ul>
+            <p class="options">
+              <label
+                >At most
+                <select id="manrate">
+                  <option value="44100">44.1 kHz</option>
+                  <option value="32000" selected>32 kHz</option>
+                  <option value="22050">22 kHz</option>
+                  <option value="16000">16 kHz</option>
+                  <option value="11025">11 kHz</option>
+                </select></label
+              >
+              <label
+                >and
+                <select id="manlimit">
+                  <option value="0" selected>all the room left</option>
+                  <option value="128">128 KiB</option>
+                  <option value="64">64 KiB</option>
+                  <option value="32">32 KiB</option>
+                  <option value="16">16 KiB</option>
+                </select></label
+              >
+              <label><input type="checkbox" id="manstereo" /> stereo in stereo (twice the room)</label>
+            </p>
+            <p class="dim">What is too much gets a lower rate, then the long samples get shorter. About 24 seconds at 22 kHz fill the FM-1.</p>
+            <button id="manadd" class="primary">Add what is ticked</button>
+            <button id="manclear">Clear the list</button>
+          </div>
+          <details id="manlogbox" hidden>
             <summary class="dim">What it left out</summary>
-            <pre id="liblog"></pre>
+            <pre id="manlog"></pre>
           </details>
         </div>
         <div class="card">
-          <h2>3. Load it</h2>
-          <p>
-            <button id="libemu" disabled>Into the emulator</button>
-            <button id="libfm1" disabled>Into the FM-1</button>
-            <button id="libsave" disabled>Save as a file</button>
-          </p>
-          <p class="dim">The file is named as a setup's (<code>fomaseq-kits.bin</code>): put it in a setup's folder, next to its song, and <a href="https://github.com/konsumer/fm1buddy" target="_blank" rel="noopener">fm1buddy</a> loads both.</p>
+          <h2>Instruments</h2>
+          <p class="dim">The SAMPLER plays these. <strong>SFZ</strong> saves one as a .zip, its .sfz and its samples, for any SFZ player or to add again. A song keeps its instrument when you rename it here.</p>
+          <ol id="maninsts" class="items"></ol>
         </div>
-        <div class="progress" id="libprogress" hidden>
-          <progress id="libbar" max="100" value="0"></progress>
-          <p id="libstatus"></p>
+        <div class="card">
+          <h2>DX7 presets</h2>
+          <p class="dim">Up to 128 voices of your own, after the built-in ones. Each takes 128 bytes of the room.</p>
+          <p>
+            <button id="manvoicessave">Save all as .syx</button>
+            <button id="mantracks" title="the voices its song's DX7 tracks have now, as you edited them">Copy from the song's tracks</button>
+            <button id="manvoicesclear">Remove all</button>
+          </p>
+          <ol id="manvoices" class="items voices"></ol>
+        </div>
+        <div class="card">
+          <h2>DX7 cartridge</h2>
+          <p class="dim">A bank of 32 that is kept in the song and takes no room from the samples: what a DX7 editor sends to the FM-1 goes here, too.</p>
+          <p>
+            <label class="pick">Load a .syx <input type="file" id="mancartfile" accept=".syx" /></label>
+            <button id="mancartfill">Fill with the first 32 presets</button>
+            <button id="mancartsave">Save as .syx</button>
+            <button id="mancartclear">Empty it</button>
+          </p>
+          <details id="mancartbox">
+            <summary class="dim"></summary>
+            <ol id="mancart" class="items voices"></ol>
+          </details>
+        </div>
+        <div class="card">
+          <h2>Files and backups</h2>
+          <p>
+            <button id="manall">Save all of this as files (.zip)</button>
+            <button id="manbank">Save the bank (.bin)</button>
+          </p>
+          <p class="dim">The .zip has every instrument as SFZ, the voices as .syx, and the song's timeline as MIDI. The bank is named as a setup's (<code>fomaseq-kits.bin</code>): next to its song, in the Songs tab's folder or on <a href="https://github.com/konsumer/fm1buddy" target="_blank" rel="noopener">fm1buddy</a>'s card, both load together.</p>
+          <p><button id="manbackup">Back up the FM-1</button> <span class="dim">its song and bank, exactly as they are, in one .zip</span></p>
+          <p>
+            <label>Restore a backup <input type="file" id="manbackupfile" accept=".zip" /></label>
+            <button id="manrestore" disabled>Restore</button>
+            <span id="manbackupinfo" class="dim"></span>
+          </p>
         </div>
       </section>
 

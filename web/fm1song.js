@@ -10,6 +10,9 @@ export const EVENTS = 2480
 export const PPQ = 96
 const AT = { bpm10: 4, swing: 6, loop: 16, beats: 17, mute: 12, solo: 14, events: 24, places: 26, track: 36, clip: 2550, place: 3062, event: 4598 }
 const TRACK_SIZE = 202
+const TRACK_DATA = 46 // a DX7 track's voice, a sampler track's instrument's name
+const [M_SAMPLER, M_DX7] = [0, 1]
+const [CART_ON, CARTRIDGE] = [28, 19478]
 const [M_808, M_CR78, M_MIDI] = [12, 15, 16]
 export const isDrums = (m) => m >= M_808 && m <= M_CR78
 
@@ -37,6 +40,34 @@ export function readSong(b) {
       return { at: d.getUint16(o, true), len: d.getUint16(o + 2, true), clip: b[o + 4], track: b[o + 5], semi: d.getInt8(o + 6), offset: b[o + 7] }
     })
   }
+}
+
+// ---------------------------------------------------------------- what in it the manager changes
+// the DX7 cartridge: its 32 voices (128 bytes each), none when no bank came yet
+export const cartridge = (b) => (b[CART_ON] ? Array.from({ length: 32 }, (_, i) => b.slice(CARTRIDGE + 128 * i, CARTRIDGE + 128 * (i + 1))) : [])
+export function withCartridge(b, voices) {
+  const out = b.slice()
+  out[CART_ON] = voices.length ? 1 : 0
+  out.fill(0, CARTRIDGE, CARTRIDGE + 4096)
+  voices.slice(0, 32).forEach((v, i) => out.set(v, CARTRIDGE + 128 * i))
+  return out
+}
+// the voices its DX7 tracks have (155 bytes): [{ track, voice }]
+export const dx7Tracks = (b) =>
+  Array.from({ length: TRACKS }, (_, t) => AT.track + TRACK_SIZE * t)
+    .map((o, track) => ({ track, dx: b[o] === M_DX7, voice: b.slice(o + TRACK_DATA, o + TRACK_DATA + 155) }))
+    .filter((t) => t.dx)
+// the instruments its sampler tracks look for, renamed: names is a Map of old -> new
+export function renameInsts(b, names) {
+  const out = b.slice()
+  for (let t = 0; t < TRACKS; t++) {
+    const o = AT.track + TRACK_SIZE * t
+    const name = String.fromCharCode(...b.subarray(o + TRACK_DATA, o + TRACK_DATA + 12)).replace(/\0.*$/, '')
+    if (b[o] !== M_SAMPLER || !names.has(name)) continue
+    out.fill(0, o + TRACK_DATA, o + TRACK_DATA + 12)
+    ;[...names.get(name)].slice(0, 11).forEach((c, i) => (out[o + TRACK_DATA + i] = c.charCodeAt(0)))
+  }
+  return out
 }
 
 // ---------------------------------------------------------------- out

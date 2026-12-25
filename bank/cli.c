@@ -5,7 +5,7 @@
  *   build/fsbank out.fsb [-r RATE] [-c KIB] [-s] file.sfz ... bank.syx ...
  *
  * -r the highest sample rate (32000), -c how much may be used (264: the FM-1's store), -s stereo. Samples: .wav (8, 16, 24,
- * 32 bit, float). The page (Library) reads FLAC, OGG and MP3 too, and sends the bank to the FM-1. */
+ * 32 bit, float). The page (Manager) reads FLAC, OGG and MP3 too, and sends the bank to the FM-1. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

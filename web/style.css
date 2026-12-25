@@ -393,3 +393,101 @@ pre {
   display: inline-block;
   margin: 0.25rem 0.5rem;
 }
+
+/* ---- the manager's lists */
+.items {
+  list-style: none;
+  padding: 0 !important;
+  margin: 0;
+}
+.items > li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.items .num {
+  min-width: 24px;
+  padding-top: 5px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.items .what {
+  flex: 1;
+  min-width: 0;
+}
+.items .acts,
+.items .move {
+  display: flex;
+  gap: 4px;
+}
+.items button {
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.name {
+  font: inherit;
+  color: inherit;
+  width: 100%;
+  max-width: 14em;
+  padding: 3px 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.name:hover,
+.name:focus {
+  border-color: var(--line);
+  background: var(--bg);
+}
+.what details {
+  padding-left: 7px;
+  font-size: 13px;
+}
+.regions {
+  list-style: none;
+  padding: 4px 0 !important;
+  max-height: 320px;
+  overflow: auto;
+}
+.regions li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+}
+.regions li > span {
+  flex: 1;
+}
+.options label {
+  margin-right: 16px;
+}
+#manroom {
+  width: 100%;
+  height: 12px;
+}
+#manused.over {
+  color: var(--bad);
+}
+@media (min-width: 800px) {
+  .voices:has(li + li) {
+    columns: 2;
+    column-gap: 32px;
+  }
+  .voices > li {
+    break-inside: avoid;
+  }
+}
+@media (max-width: 600px) {
+  .items > li {
+    flex-wrap: wrap;
+  }
+}
+/* (what a button far down the page did is said where it can be seen) */
+#manprogress {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
+}

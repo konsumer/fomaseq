@@ -1,4 +1,4 @@
-/* fomaseq's bank: what the store (fm1.h, filled over USB by the page's Library tab or fm1buddy) holds, checked once so
+/* fomaseq's bank: what the store (fm1.h, filled over USB by the page's Manager tab or fm1buddy) holds, checked once so
  * audio() can read it as it is. It's one of
  *   "FSB1"  fomaseq's own (bank/fsbank.h): SFZ instruments, their samples, DX7 voices
  *   "FJB1"  fomajam's kits (folders of .wav files: fm1buddy makes them from a setup's kits/ folder): each kit becomes

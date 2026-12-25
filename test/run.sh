@@ -10,6 +10,7 @@ $T/sound fx > $T/fx.txt 2>&1 &
 $T/sound seq > $T/seq.txt 2>&1 &
 [ ! -f test/sfz.c ] || $T/sfz > $T/sfz.txt 2>&1 &
 [ ! -f test/share.mjs ] || node test/share.mjs > $T/share.txt 2>&1 &
+node test/lib.mjs > $T/lib.txt 2>&1 &
 wait
 grep -h "FAIL\|runtime error\|ERROR\| ok, " $T/*.txt
 ! grep -q "FAIL\|runtime error\|ERROR" $T/*.txt
